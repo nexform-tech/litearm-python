@@ -307,6 +307,15 @@ ERR_TEXT = {
                   "或**进入**时掉线刚性持位锁存 (drop_hold) 中 "
                   "(退出 on=0 幂等, 未使能也收)",
 
+    # ---- 0x0C MOTOR_ZERO（电机编码器零点标定; 延迟 ACK ~2.2s, 不可逆）----
+    (0x0C, 0x00): "固件没有 CMD_MOTOR_ZERO 0x0C（老固件; 需 ≥1.14.0）",
+    (0x0C, 0x01): "载荷长度不足（需 1 字节 axis_mask）",
+    (0x0C, 0x02): "axis_mask 非法（0 或含本机型不存在的轴）",
+    (0x0C, 0x03): "标零/参数保存正在执行，稍后重试",
+    (0x0C, 0x04): "须先失能（enabled 或 enable_pending）",
+    (0x0C, 0x05): "急停/关节故障/CMODE 校验失败/0xAA 超时/被安全事件中止",
+    (0x0C, 0x06): "零点不在该轴软限位 [q_min, q_max] 内",
+
     # ---- 0x2A HOME（回零位舒展姿; 内部复用 ctrl_accept_move_j）----
     (0x2A, 0x03): "未使能 (dispatch 前置) 或 EMERGENCY 锁存 (ctrl_accept_move_j)",
     (0x2A, 0x04): "零重力(拖动示教)进行中",
@@ -584,7 +593,8 @@ CMD_NAMES = {
     0x05: "MOVE_MIT_ALL", 0x06: "ZERO_G", 0x07: "MOVE_J_SYNC",
     0x08: "JOINT_FOLLOW", 0x10: "ENABLE", 0x11: "DISABLE",
     0x12: "EMERGENCY_STOP", 0x13: "CLEAR_FAULTS", 0x14: "RESET",
-    0x15: "ENTER_DFU", 0x20: "SET_MOTION_MODE", 0x21: "SET_SPEED_PERCENT",
+    0x0C: "MOTOR_ZERO", 0x15: "ENTER_DFU", 0x20: "SET_MOTION_MODE",
+    0x21: "SET_SPEED_PERCENT",
     0x22: "SET_JOINT_PARAM", 0x23: "SET_JOINT_LIMITS", 0x24: "GET_JOINT_PARAM",
     0x25: "PARAM_SAVE", 0x26: "SET_FF_VEC", 0x27: "SET_FF_FLAGS",
     0x28: "SET_FF_SCALAR", 0x2A: "HOME", 0x2B: "GET_FF_VEC",

@@ -36,6 +36,11 @@ CMD_MOVE_J_SYNC = 0x07
 #:   `τ_ff = clamp(G(q) + wall, ±tau_max)`，省掉上位机的 `get_gravity` 往返。
 #: ⚠ 固件状态帧仍报 `mode=MOVE_MIT_ALL`(模式字段是 3 bit 已满, 不新增模式号)。
 CMD_JOINT_FOLLOW = 0x08
+#: [MOTOR_ZERO] 电机编码器零点标定。payload = u8 axis_mask（bit i = 关节 i，0-based）。
+#: 固件代发达妙 `0xFE`（当前位置设为编码器零）+ `0xAA`（8B 存电机 Flash）；
+#: **延迟 ACK 约 2.0~2.5s**；须先失能。零点不可逆。
+#: 原定 0x16，因 contact-1.13.0 分支已占 0x16..0x1C，固件改为 0x0C。
+CMD_MOTOR_ZERO = 0x0C
 #: [2026-12-01] 逐关节运动限制 (**RAM-only**; 重启回固件默认):
 #:   0x0D payload = idx u8 + speed_limit/vel_max/acc_max/jerk f32×4 = 17B;
 #:   0x0E payload = idx u8 -> RSP_JOINT_MOTION(0x58) idx + 4×f32 = 17B。

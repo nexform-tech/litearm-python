@@ -26,7 +26,7 @@ from litearm import errors as E
 
 class PublicApiTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(litearm.__version__, "2.4.1")
+        self.assertEqual(litearm.__version__, "2.5.0")
 
     def test_error_hierarchy(self):
         self.assertTrue(issubclass(UnsupportedByFirmwareError, CommandRejectedError))
