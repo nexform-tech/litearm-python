@@ -232,6 +232,28 @@ state stream reflects the change — **2.0-3.1 ms** to return, while the flag ta
 the lag is state-dependent, but always several frames, never one). So the check reads
 `False` and means nothing. **Poll until it flips** — a fixed 10 ms wait is not enough.
 
+### Motor zeroing
+
+```python
+arm.motor_zero()            # all axes (7J -> axis_mask 0x7F)
+arm.motor_zero([0, 3])      # only J1 and J4 (0-based)
+```
+
+`motor_zero(axes=None, *, timeout=5.0)` sets the **current pose** of the selected motors as the
+encoder zero and writes it to motor Flash (`CMD_MOTOR_ZERO 0x0C`).
+
+- `axes` is **0-based**; `None` means every joint. At least one axis is required.
+- **The arm must be disabled.** This method does not call `disable()` for you — disabling drops
+  the holding torque; support the arm first.
+- **Irreversible**: the old zero in motor Flash is overwritten; the only fallback is re-calibration
+  at the mechanical zero.
+- The firmware ACKs after ~2.0–2.5 s (timeout 5 s). Do **not** auto-retry on error/timeout: a retry
+  would zero again at a possibly moved pose.
+- The ACK means the sequence completed; verify the Flash write by power-cycling and reading back
+  `q≈0`.
+- Requires firmware ≥1.14.0; older firmware returns `ERR{0x0C,0x00}`
+  (`UnsupportedByFirmwareError`).
+
 ### Cartesian motion
 
 ```python
@@ -529,11 +551,12 @@ transport, so it does not hang) — but do not expect it to free the serial port
 
 ### Irreversible commands: do not run these on a calibrated arm
 
-These overwrite or erase that unit's per-arm identified dynamics model, with **no undo**:
+These overwrite irreversible per-unit state (the dynamics model and/or the motor encoder zero), with **no undo**:
 
 | Entry point | Effect |
 | --- | --- |
 | `save_params()` | writes the current RAM to flash |
+| `motor_zero()` | sets the current pose as the motor encoder zero and writes motor Flash |
 | `arm.model.commit()` | applies staged dynamics model changes |
 | `arm.model.revert()` | rolls the dynamics model back (does not touch flash, so it returns on power-up) |
 | `arm.params.reset_factory()` | restores factory settings |
