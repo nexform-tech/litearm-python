@@ -1,5 +1,9 @@
 """CMD 0x0C motor_zero 的离线契约 —— 掩码、失能门禁、本地校验、老固件。"""
-import pytest
+try:
+    import pytest
+except ImportError:
+    import unittest
+    raise unittest.SkipTest("pytest is not installed")
 
 from litearm import (Arm, CommandRejectedError, InvalidCommandError,
                      UnsupportedByFirmwareError)
