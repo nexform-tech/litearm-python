@@ -126,6 +126,7 @@ class PublicApiTest(unittest.TestCase):
 #: by the cart module. A missing entry here means a late reply can be mistaken
 #: for the result of the next query.
 _DEDICATED_REPLIES = {
+    P.CMD_GET_JOINT_MOTION: P.RSP_JOINT_MOTION,   # [2026-12-01] 0x0D/0x0E
     P.CMD_GET_JOINT_PARAM: P.RSP_JOINT_PARAM,
     P.CMD_GET_FF_VEC: P.RSP_FF_VEC,
     P.CMD_GET_FF_SCALAR: P.RSP_FF_SCALAR,

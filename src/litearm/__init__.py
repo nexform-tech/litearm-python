@@ -94,7 +94,7 @@ from litearm.log import LogReader, LogSample, parse_samples
 from litearm.kinematics import (IKSolution, JacobianResult, Kinematics,
                                 LocalKinematicsError)
 from litearm.model import (MODEL_MASK_WRITTEN, ModelParams, ModelStatus)
-from litearm.params import JointParam, JointParams
+from litearm.params import JointMotion, JointParam, JointParams
 from litearm.payload import Baseline, HoldSample, PayloadResult
 from litearm.state import FaultDetail, JointState, RobotState
 from litearm.tool import TcpOffset
@@ -117,7 +117,7 @@ __all__ = [
     "CartPlan",
     "CollisionModel", "collision_urdf_path",
     "Kinematics", "JacobianResult", "IKSolution", "LocalKinematicsError",
-    "JointParam", "JointParams", "ModelParams", "ModelStatus", "MODEL_MASK_WRITTEN",
+    "JointMotion", "JointParam", "JointParams", "ModelParams", "ModelStatus", "MODEL_MASK_WRITTEN",
     "LogSample", "LogReader", "parse_samples",
     "KinBenchResult", "parse_kin_bench",
     "CartesianPlanError",

@@ -360,9 +360,16 @@ ERR_TEXT = {
     (0x42, 0x05): "忙 —— 已有一次后台 IK 在途 (**成功登记时不即时应答**, 等 RSP_IK)",
     (0x49, 0x05): "忙 —— 已有一次 kin_bench 在途",
 
+    # ---- 0x0D / 0x0E 运动限制 (RAM-only, 2026-12-01) ----
+    (0x0D, 0x01): "载荷长度不足 (需 17 字节: idx + speed_limit/vel_max/acc_max/jerk)",
+    (0x0D, 0x02): "数值非法 (NaN/Inf 或 <=0, speed_limit>vel_max, "
+                  "vel_max>limits.dq_max, acc>1000, jerk>10000), 或 idx 越界",
+    (0x0E, 0x01): "载荷长度必须为 1 字节 (idx)",
+    (0x0E, 0x02): "idx 越界",
     # ---- 0x22 / 0x23 / 0x24 关节参数 ----
     (0x22, 0x01): "载荷长度不足 (需 13 字节: idx + kp + kd + tau_max)",
-    (0x22, 0x02): "idx 越界, 或 kp/kd/tau_max 非法 (NaN 或 kp<0 / kd<0 / tau_max<=0)",
+    (0x22, 0x02): "idx 越界, 或 kp/kd/tau_max 非法 (NaN 或 kp<0 / kd<0 / tau_max<=0), "
+                  "或 tau_max > min(该关节 TMAX, 型号峰值)",
     (0x23, 0x01): "载荷长度不足 (需 9 字节: idx + q_min + q_max)",
     (0x23, 0x02): "数值非法 (NaN / q_min>=q_max), 或 idx 越界, 或**放宽**请求"
                   "(固件只许收窄, 照编译期默认值取交集 —— 原实现先写再判, "
