@@ -36,6 +36,13 @@ CMD_MOVE_J_SYNC = 0x07
 #:   `τ_ff = clamp(G(q) + wall, ±tau_max)`，省掉上位机的 `get_gravity` 往返。
 #: ⚠ 固件状态帧仍报 `mode=MOVE_MIT_ALL`(模式字段是 3 bit 已满, 不新增模式号)。
 CMD_JOINT_FOLLOW = 0x08
+#: [2026-12-01] 逐关节运动限制 (**RAM-only**; 重启回固件默认):
+#:   0x0D payload = idx u8 + speed_limit/vel_max/acc_max/jerk f32×4 = 17B;
+#:   0x0E payload = idx u8 -> RSP_JOINT_MOTION(0x58) idx + 4×f32 = 17B。
+#:   tau_max 仍走 0x22 (可经 0x25 保存)。固件校验: 全部有限且 >0;
+#:   speed_limit <= vel_max <= limits.dq_max; acc<=1000; jerk<=10000。
+CMD_SET_JOINT_MOTION = 0x0D
+CMD_GET_JOINT_MOTION = 0x0E
 CMD_ENABLE = 0x10
 CMD_DISABLE = 0x11
 CMD_EMERGENCY_STOP = 0x12
@@ -199,6 +206,7 @@ RSP_MODEL_PARAM = 0x54       # [0x54, body_idx, f32[10]] = 42B
 RSP_MODEL_JM = 0x55          # [0x55, f32[7]] = 29B
 RSP_MODEL_STATUS = 0x56      # [0x56, override u8, staged_mask u16 LE, dirty u8] = 5B
 RSP_GRAVITY = 0x57           # [0x57, G(q)[7]] = 29B
+RSP_JOINT_MOTION = 0x58      # [2026-12-01] 0x0E 应答: [idx, speed/vel/acc/jerk f32×4] = 17B
 
 # ---- [2026-09-14] 动力学模型在线导入 (0x30/0x32/0x33/0x34/0x35/0x37/0x38/0x39) ----
 # 固件侧三层语义 (bank/staging/生效层) 与完整注释见 litearm-stm32 的
@@ -286,6 +294,7 @@ def parse_boot_banner(text: str) -> Optional[str]:
 #: ⚠ 与固件的对应关系逐条抄自本文件上面各 `CMD_*` 的注释；改固件时这里要跟着改,
 #:   且这张表**没有**自动判据 (仓库已无测试套件)。
 RSP_OF_CMD = {
+    0x0E: 0x58,      # [2026-12-01] GET_JOINT_MOTION -> RSP_JOINT_MOTION
     0x24: 0x49,      # GET_JOINT_PARAM -> RSP_JOINT_PARAM
     0x2B: 0x4B,      # GET_FF_VEC      -> RSP_FF_VEC
     0x2C: 0x4C,      # GET_FF_SCALAR   -> RSP_FF_SCALAR
@@ -308,6 +317,8 @@ RSP_OF_CMD = {
 #: 集合与 ID, 并确认这里的入口在 `Arm` 上真的可解析到。少一条命令不会有人报红。
 COMMAND_COVERAGE = {
     0x51: "Arm.get_fault_detail",      # [1.12.3] 故障详情按需查询
+    0x0D: "Arm.params.set_joint_motion",   # [2026-12-01] RAM-only
+    0x0E: "Arm.params.get_joint_motion",   # [2026-12-01] RAM-only
     0x01: "Arm.movej",
     0x07: "Arm.movej_sync",
     0x02: "Arm.move_p",

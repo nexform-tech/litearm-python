@@ -78,6 +78,7 @@ def test_fault_code_is_ff_xx():
 #: ⚠ `0x40 GET_STATUS` 不在：它走单槽而不是队列；
 #: 笛卡尔 `0x3A~0x3E` 不在：`RSP_CART_PLAN(0x4E)` 由 `cart` 模块自管。
 _DEDICATED_REPLIES = {
+    P.CMD_GET_JOINT_MOTION: P.RSP_JOINT_MOTION,   # [2026-12-01] 0x0D/0x0E
     P.CMD_GET_JOINT_PARAM: P.RSP_JOINT_PARAM,
     P.CMD_GET_FF_VEC: P.RSP_FF_VEC,
     P.CMD_GET_FF_SCALAR: P.RSP_FF_SCALAR,

@@ -1,5 +1,7 @@
 """关节级运行时参数 —— 固件 `CMD_SET_JOINT_PARAM(0x22)` / `SET_JOINT_LIMITS(0x23)` /
-`GET_JOINT_PARAM(0x24)` / `PARAM_RESET(0x36)` 的面向对象封装。
+`GET_JOINT_PARAM(0x24)` / `PARAM_RESET(0x36)` 的面向对象封装;
+另含 `CMD_SET_JOINT_MOTION(0x0D)` / `CMD_GET_JOINT_MOTION(0x0E)`
+(speed/vel/acc/jerk, **RAM-only**, 重启回固件默认)。
 
 与 FF/动力学调参族 (留在 `Arm` 上) 的分工: 那一族是**前馈/控制律**参数
 (0x26/0x27/0x28/0x31 + 读回 0x2B/0x2C); 本模块是**关节级** MIT 刚度/阻尼/力矩钳幅与
@@ -21,7 +23,7 @@ from litearm.errors import InvalidCommandError, TransportError
 if TYPE_CHECKING:                       # 避免与 arm 循环导入
     from litearm.arm import Arm, Msg
 
-__all__ = ["JointParam", "JointParams"]
+__all__ = ["JointParam", "JointMotion", "JointParams"]
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,29 @@ class JointParam:
         idx = payload[0]
         kp, kd, tm, lo, hi = struct.unpack_from("<fffff", payload, 1)
         return cls(idx, kp, kd, tm, lo, hi)
+
+
+@dataclass(frozen=True)
+class JointMotion:
+    """固件 `RSP_JOINT_MOTION(0x58)` 的 17B 应答: idx + speed/vel/acc/jerk。
+
+    ⚠ 这四项是 **RAM-only** (2026-12-01 起; 不进 flash v12): 重启回固件默认,
+    不会随 `save_params()` 持久化。需要长期值请改 `defaults.c` 的逐关节表。
+    """
+
+    idx: int
+    speed_limit: float
+    vel_max: float
+    acc_max: float
+    jerk: float
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "JointMotion":
+        if len(payload) < 17:
+            raise TransportError(f"RSP_JOINT_MOTION 帧短 ({len(payload)}B, 期望 17B)")
+        idx = payload[0]
+        sp, vm, am, jk = struct.unpack_from("<ffff", payload, 1)
+        return cls(idx, sp, vm, am, jk)
 
 
 class JointParams:
@@ -67,6 +92,22 @@ class JointParams:
         idx = self._check_idx(idx)
         payload = bytes([idx]) + struct.pack("<fff", float(kp), float(kd), float(tau_max))
         self._arm._cmd(P.CMD_SET_JOINT_PARAM, payload, f"set_joint_param(J{idx + 1})")
+
+    # ---- 0x0D/0x0E (RAM-only) ----
+    def set_joint_motion(self, idx: int, speed_limit: float, vel_max: float,
+                         acc_max: float, jerk: float) -> None:
+        """改写单关节运动限制 (0x0D, **RAM-only**; 重启回默认)。
+
+        固件校验: 全部有限且 >0; `speed_limit <= vel_max <= limits.dq_max`;
+        `acc_max <= 1000 rad/s²`; `jerk <= 10000 rad/s³`; 任一非法回
+        `ERR{0x0D,0x02}` 且一个字段都不改 (原子)。
+        ⚠ `save_params()` **不会**保存这四项 (不在 flash v12 的可持久化子集);
+        长期值改 `defaults.c` 的逐关节表。`tau_max` 仍走 `set_joint_param`。
+        """
+        idx = self._check_idx(idx)
+        payload = bytes([idx]) + struct.pack(
+            "<ffff", float(speed_limit), float(vel_max), float(acc_max), float(jerk))
+        self._arm._cmd(P.CMD_SET_JOINT_MOTION, payload, f"set_joint_motion(J{idx + 1})")
 
     # ---- 0x23 ----
     def set_joint_limits(self, idx: int, q_min: float, q_max: float) -> None:
@@ -100,6 +141,19 @@ class JointParams:
                                      f"get_joint_param(J{idx + 1})",
                                      echo_cmd=P.CMD_GET_JOINT_PARAM)
         return arm._msg(JointParam.decode(p), P.RSP_JOINT_PARAM)
+
+    def get_joint_motion(self, idx: int, timeout: float = 1.0) -> "Msg[JointMotion]":
+        """读回单关节运动限制 (0x0E -> `RSP_JOINT_MOTION(0x58)`)。
+
+        ⚠ 返回的是**当前 RAM 生效值**; 重启回固件默认 (这四项不存 flash v12)。
+        """
+        idx = self._check_idx(idx)
+        arm = self._arm
+        arm._write_query(P.CMD_GET_JOINT_MOTION, bytes([idx]))
+        _, p = arm._require().expect(P.RSP_JOINT_MOTION, timeout,
+                                     f"get_joint_motion(J{idx + 1})",
+                                     echo_cmd=P.CMD_GET_JOINT_MOTION)
+        return arm._msg(JointMotion.decode(p), P.RSP_JOINT_MOTION)
 
     def all_joint_params(self) -> list:
         """逐关节读回全部参数 (N 次往返)。
