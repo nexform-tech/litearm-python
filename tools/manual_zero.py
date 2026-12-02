@@ -77,8 +77,10 @@ def main():
         orig = arm.params.get_joint_param(j).value
         print(f"J{args.axis} 原软限位: [{orig.q_min:.6f}, {orig.q_max:.6f}]")
 
-        arm.params.set_joint_limits(j, -7.0, 7.0)
-        print(f"J{args.axis} 已放宽到 [-7.000000, 7.000000] (RAM-only)")
+        arm.params.set_joint_limits(j, -1e6, 1e6)   # 固件钳到电机 PMAX
+        wide = arm.params.get_joint_param(j).value
+        print(f"J{args.axis} 已放宽到 [{wide.q_min:.6f}, {wide.q_max:.6f}] "
+              f"(PMAX, RAM-only)")
 
         qs = {}
         for sign in sides:
