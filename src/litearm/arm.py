@@ -2381,6 +2381,35 @@ class Arm:
         a.expect(P.RSP_ACK, 1.5, "home", echo_cmd=P.CMD_HOME)
         return self._arrive([0.0] * self.n, timeout=timeout)
 
+    def motor_zero(self, axes: Optional[Sequence[int]] = None, *,
+                   timeout: float = 5.0) -> None:
+        """固件 `CMD_MOTOR_ZERO 0x0C`：把所选电机的**当前位姿**设为编码器零点，并写入电机 Flash。
+
+        `axes`: 0-based 关节索引；`None` = 全部关节（7J 时 mask=0x7F）。至少选一个轴。
+
+        ⚠ **不可逆**：电机 Flash 里的旧零点被覆盖；唯一回退是机械零位重新标定。
+        ⚠ **须先失能**（固件回 `ERR{0x0C,0x04}`）。本方法**不代劳 `disable()`** ——
+          失能瞬间位置环不再托住臂，有负载时臂会下垂；请先托住臂/垫好再失能。
+        ⚠ 固件延迟 ACK 约 2.0~2.5s（SDK 默认超时 5s）；超时/报错后**不要自动重试**
+          —— 重试会在可能已移动的新姿态上二次置零。
+        ⚠ 本方法只代表固件执行完序列并回 ACK；是否真写进电机 Flash，需断电重启后
+          回读 `q≈0` 验证（固件侧 `0xAA` 保存应答已确认，但电源循环才是最终证据）。
+        """
+        self._reject_if_in_dfu()
+        n = self.n
+        if axes is None:
+            mask = (1 << n) - 1
+        else:
+            mask = 0
+            for a in axes:
+                i = int(a)
+                if not 0 <= i < n:
+                    raise InvalidCommandError(f"关节索引越界: {a} (有效 0..{n - 1})")
+                mask |= 1 << i
+            if mask == 0:
+                raise InvalidCommandError("axes 不能为空")
+        self._cmd(P.CMD_MOTOR_ZERO, bytes([mask]), "motor_zero", timeout=timeout)
+
     # ---------- 连续伺服 / 透传 ----------
     @_serialize_positive_motion
     def move_js(self, q: Sequence[float], dq: Optional[Sequence[float]] = None,

@@ -803,6 +803,30 @@ class FakeTransport:
                 nxt = (off + n) if (off + n) < total else 0
                 body = struct.pack("<IIB", total, nxt, n) + self.log_bytes[off:off + n]
                 self._push(P.pack_frame(P.RSP_LOG_DATA, body))
+        elif cmd == P.CMD_MOTOR_ZERO:                 # 0x0C: 须失能; mask 内 0 须在软限
+            if len(payload) < 1:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+            elif self.armed:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x04])))
+            else:
+                mask = payload[0]
+                valid = (1 << self.n) - 1
+                if mask == 0 or (mask & ~valid):
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                else:
+                    bad = any(
+                        (mask & (1 << i)) and
+                        not (self.joint_params[i]["q_min"] <= 0.0
+                             <= self.joint_params[i]["q_max"])
+                        for i in range(self.n))
+                    if bad:
+                        self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x06])))
+                    else:
+                        for i in range(self.n):
+                            if mask & (1 << i):
+                                self.q[i] = 0.0
+                        self._push(_ack(cmd))
+                        self._push(self._status_frame(self.q, dq=[0.0] * self.n))
         elif cmd == P.CMD_HOME:                       # 固件: 各轴低速回 URDF 零位
             self._push(_ack(cmd))
             self.q = [0.0] * self.n
