@@ -183,7 +183,7 @@ def _read_fw(*parts):
 
 
 def _fmt_set(items):
-    """{1..11,15,16} -> '1..11、15、16' (the exact spelling used by ERR_TEXT)."""
+    """{1..11,15..31} -> '1..11、15..31' (the exact spelling used by ERR_TEXT)."""
     xs = sorted(items)
     out, i = [], 0
     while i < len(xs):
@@ -199,7 +199,7 @@ def _fmt_set(items):
 
 
 def _vec_item_set_26():
-    """0x26 valid items = joint branch {1..6,9..11,15,16} union dyn {7,8}."""
+    """0x26 valid items = joint branch {1..6,9..11,15..31} union dyn {7,8}."""
     src = _read_fw("params", "params.c")
     m = re.search(r"if\s*\(\s*item\s*<\s*1\s*\|\|\s*item\s*>\s*(\d+)\s*\)", src)
     assert m, "0x26 range guard not found in firmware params.c"

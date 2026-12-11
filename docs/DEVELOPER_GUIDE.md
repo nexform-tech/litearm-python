@@ -404,6 +404,29 @@ Item **16 of `set_ff_vec` is the per-joint drag-friction compensation gain**
 (`drag_gain`, default 0.6 on every joint); the convenience entry points are
 `set_drag_gain(gains)` / `get_drag_gain()`.
 
+**Firmware 1.14.3** adds items **17–31 of `set_ff_vec`** (per-joint safety/limit
+parameters) and items **32–34 of `set_ff_scalar`** (arm-wide watchdog / feedback-stale /
+status-frame rate). They use the same generic entry points — there are no extra
+convenience methods:
+
+| item | field | range (per joint) |
+|---|---|---|
+| 17 | `temp_warning_c` | 60..120 °C |
+| 18 | `temp_warning_cycles` | 2..50 ticks (integer) |
+| 19 | `fb_stable_frames` | 4..50 frames (integer) |
+| 20 | `pos_margin_rad` | 0..0.2 rad |
+| 21 | `pos_recover_band_rad` | 0.05..0.5 rad |
+| 22 | `overspeed_factor` | 1.1..2.0 |
+| 23–26 | `pos/overspeed/follow/motor_err` debounce | 3..20 / 3..20 / 2..20 / 5..50 ticks (integer) |
+| 27–28 | `hold_kp_scale` / `hold_kd_scale` | 0.2..2.0 |
+| 29 | `zg_drag_kd` | 0.01..1.0 Nm·s/rad |
+| 30 | `following_error` | 0.05..2.0 rad (1.14.3 default 2.0 is a measurement placeholder) |
+| 31 | `jf_vel_max` | 0.1..that joint's `speed_hw_max` rad/s |
+
+Global items: 32 `watchdog_timeout_s` 0.05..2.0 s, 33 `fb_stale_s` 0.08..0.5 s,
+34 `status_rate_hz` **only 100 or 300** (`sub` must be 0). Items 17–31 reject the whole
+group on any out-of-range value or non-integer tick/frame value; they are not clamped.
+
 Items 12–14 (`zg_kp` / `zg_kd` / `zg_damping`) and items 12–16 of `set_ff_scalar`
 (`drag_kd_margin`, `zg_vel_thr`, `zg_engage_*`) were **removed in firmware 1.11.0** together
 with the spring-based zero-gravity law; the numbers are retired and the firmware answers
@@ -414,13 +437,14 @@ with the spring-based zero-gravity law; the numbers are retired and the firmware
 `ERR{0x28,0x02}` / `ERR{0x2C,0x02}`. The flash layout moved to v11, so re-import the model
 and parameters after flashing 1.12.0.
 
-**Exact item sets as of 1.12.3** (derived from the firmware source and checked by
+**Exact item sets as of 1.14.3** (derived from the firmware source and checked by
 `FirmwareItemSetTest` in `tests/test_smoke.py`; set `LITEARM_FW_DIR`):
 
-- `0x26`: **1..11, 15, 16** (12..14 removed)
-- `0x28`: **1..8, 11, 17, 18** (item 9 is reserved for reading `ff_mask` via `0x2C`;
-  10 and 12..16 are removed)
-- `0x2B` / `0x2C` read paths use the same sets as their write counterparts
+- `0x26`: **1..11, 15..31** (12..14 removed)
+- `0x28`: **1..8, 11, 17, 18, 32..34** (item 9 is reserved for reading `ff_mask` via
+  `0x2C`; 10 and 12..16 are removed)
+- `0x2B` uses the same set as `0x26`; `0x2C` uses the same set as `0x28`.
+  `0x2C` items **19..31** are explicitly rejected (they are per-joint-only items).
 
 ⚠ **Item 15 (`kd_extra`) has no sign rejection**: a negative value does not raise, it is
 silently clamped to 0. Items 9/10/16 require ≥0 and item 11 requires ≤0 — violating those
@@ -489,10 +513,11 @@ loop does not spend one `get_gravity()` round trip per tick. Four arrays travel 
 All four arrays must have length `n`, checked locally. Being finite is the firmware's call, as
 for the rest of this group.
 
-The firmware slews the position reference toward `q` at its own joint-follow speed table
-(J1..J7 = 2.8 / 3.4 / 5.0 / 5.0 / 10.0 / 8.0 / 13.0 rad/s, `control_loop.c`) and clamps `dq` to
-the same table. That table is separate from the one the other passthrough commands use, so a
-follow session may run faster than `send_mit_all`.
+The firmware slews the position reference toward `q` at the per-joint `jf_vel_max`
+(`0x26` item 31). Firmware 1.14.3 defaults it to the joint hardware limit
+(6.283 / 6.283 / 5.864 / 5.864 / 20.944 × 3 rad/s); older firmware used
+2.8 / 3.4 / 5.0 / 5.0 / 10.0 / 8.0 / 13.0 rad/s. It is separate from the `vel_max` used by
+the other motion commands, so a follow session may run faster than `send_mit_all`.
 
 - `enable()` is required: otherwise the accept path answers `ERR{0x08,0x03}`, also when EMERGENCY is latched.
 - `ERR{0x08,0x04}` while hand-guiding runs; `ERR{0x08,0x06}` while the drop-hold latch is set. ⚠ `0x08,0x04` is **unreachable from this SDK** when the hand-guiding was started by this client: `zero_g()`'s own guard rejects every other downstream command locally with `InvalidCommandError` **before the frame is sent**. Seeing it needs another host or process to have entered zero-g.
