@@ -44,8 +44,9 @@ CMD_MOTOR_ZERO = 0x0C
 #: [2026-12-01] 逐关节运动限制 (**RAM-only**; 重启回固件默认):
 #:   0x0D payload = idx u8 + speed_limit/vel_max/acc_max/jerk f32×4 = 17B;
 #:   0x0E payload = idx u8 -> RSP_JOINT_MOTION(0x58) idx + 4×f32 = 17B。
-#:   tau_max 仍走 0x22 (可经 0x25 保存)。固件校验: 全部有限且 >0;
-#:   speed_limit <= vel_max <= limits.dq_max; acc<=1000; jerk<=10000。
+#:   tau_max 仍走 0x22 (可经 0x25 保存)。固件校验 (1.14.3 起): 全部有限且 >0;
+#:   speed_limit <= vel_max <= speed_hw_max (6.283/6.283/5.864/5.864/20.944×3);
+#:   acc<=1000; jerk<=10000。
 CMD_SET_JOINT_MOTION = 0x0D
 CMD_GET_JOINT_MOTION = 0x0E
 CMD_ENABLE = 0x10

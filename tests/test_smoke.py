@@ -204,7 +204,9 @@ def _vec_item_set_26():
     m = re.search(r"if\s*\(\s*item\s*<\s*1\s*\|\|\s*item\s*>\s*(\d+)\s*\)", src)
     assert m, "0x26 range guard not found in firmware params.c"
     hi = int(m.group(1))
-    m = re.search(r"if\s*\(\(item\s*>=\s*1.*?item\s*==\s*16\)", src, re.S)
+    # [1.14.3] 条件已扩到 item 17..31；一直取到分支的 `{`，不要只匹配到
+    # `item == 16)` —— 那样会把新增的 17..31 漏掉。
+    m = re.search(r"if\s*\(\(item\s*>=\s*1.*?\)\s*\{", src, re.S)
     assert m, "0x26 joint-branch guard not found in firmware params.c"
     valid = set()
     for lo, hi2 in re.findall(
@@ -228,15 +230,24 @@ def _scalar_item_set_28():
 def _usb_item_set(cmd_symbol, end_symbol):
     """0x2B/0x2C valid items = range upper bound minus explicit rejects."""
     src = _read_fw("hal", "usb_cmd.c")
-    block = src[src.index(f"case {cmd_symbol}:"):src.index(f"case {end_symbol}:")]
+    # ⚠ 不能只找 `case CMD_...:`：usb_cmd.c:259 有一行把三个 case 写在一起，
+    #   会被 `str.index` 先命中。取带 `{` 的实际分支。
+    start = src.index(f"case {cmd_symbol}: {{")
+    end = src.index(f"case {end_symbol}: {{")
+    block = src[start:end]
     m = re.search(r"item\s*<\s*1\s*\|\|\s*item\s*>\s*(\d+)", block)
     assert m, f"item range guard not found in firmware {cmd_symbol} branch"
     hi = int(m.group(1))
     tail = re.split(r"switch\s*\(|uint8_t\s+out|float\s+val", block[m.end():])[0]
     rej = set()
-    for lo, hi2 in re.findall(
+    for m2 in re.finditer(
             r"item\s*>=\s*(\d+)\s*&&\s*item\s*<=\s*(\d+)", tail):
-        rej |= set(range(int(lo), int(hi2) + 1))
+        # `(item >= 32 && item <= 34) && sub != 0` 是 sub 维度的拒绝，
+        # 不是 item 本身非法；32..34 在 sub=0 时仍合法。
+        rest = tail[m2.end():m2.end() + 40]
+        if re.search(r"&&\s*sub\s*!=\s*0", rest):
+            continue
+        rej |= set(range(int(m2.group(1)), int(m2.group(2)) + 1))
     for eq in re.findall(r"item\s*==\s*(\d+)", tail):
         rej.add(int(eq))
     return set(range(1, hi + 1)) - rej
