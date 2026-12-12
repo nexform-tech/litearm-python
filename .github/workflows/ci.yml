@@ -42,13 +42,17 @@ jobs:
 
       # 安装后先跑最小离线测试，再验证构建。
       - name: Install
-        run: pip install -e .
+        # numpy: `tests/test_collision.py` imports `litearm.collision`, which needs
+        # numpy at module import (the test only fakes pinocchio).
+        run: python -m pip install -e . pytest numpy
 
       - name: Import smoke
         run: python -c "import litearm; print(litearm.__version__)"
 
+      # 固件源码不在本仓，未设 LITEARM_FW_DIR —— test_smoke 的 4 条 item-set
+      # 用例会 skip；其余用例全部执行。
       - name: Test
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -q
 
       # release workflow 只在合进默认分支之后才打包, 那时 tag 和 GitHub Release
       # 都已经生成 —— 构建到那一步才炸, 等于白烧一个版本号。在这里先构建一次,

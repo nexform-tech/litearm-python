@@ -149,6 +149,11 @@ def _status(q, dq=None, mode=1, flags=0, seq=0, joint_fault=0, n=_N,
     return P.pack_frame(P.RSP_STATUS, bytes(body))
 
 
+def _f32(x: float) -> float:
+    """把 Python float 收窄成 IEEE-754 binary32 能表示的值 (与固件 `20.944f` 同值)。"""
+    return struct.unpack("<f", struct.pack("<f", float(x)))[0]
+
+
 def _ack(cmd: int) -> bytes:
     return P.pack_frame(P.RSP_ACK, bytes([cmd]))
 
@@ -305,6 +310,22 @@ class FakeTransport:
         self.license_fail_next = False
         self._jp_default = dict(kp=50.0, kd=2.0, tau_max=10.0, q_min=-3.0, q_max=3.0)
         self.joint_params = [dict(self._jp_default) for _ in range(self.n)]
+        #: 0x0D/0x0E 逐关节运动限制 (RAM-only) 的**假固件默认值** —— 与 `defaults.c`
+        #: 的 7J 表同值; 桩支持 1J 台架时取前 n 项。
+        self.speed_hw_max = [_f32(v) for v in
+                             (6.283, 6.283, 5.864, 5.864,
+                              20.944, 20.944, 20.944)][:self.n]
+        self.joint_motion = [dict(speed_limit=_f32(sp), vel_max=_f32(vm),
+                                  acc_max=_f32(am), jerk=_f32(jk))
+                             for (sp, vm, am, jk) in [
+                                 (6.283, 6.283, 16.0, 320.0),
+                                 (6.283, 6.283, 16.0, 320.0),
+                                 (5.864, 5.864, 14.0, 280.0),
+                                 (5.864, 5.864, 14.0, 280.0),
+                                 (20.944, 20.944, 40.0, 800.0),
+                                 (20.944, 20.944, 30.0, 600.0),
+                                 (20.944, 20.944, 40.0, 800.0),
+                             ][:self.n]]
         #: 300Hz 采集: log_bytes 为固件侧缓冲的原始字节流 (LOG_MAX_SAMPLES=2400)
         self.log_max = 2400
         self.log_bytes = b""
@@ -566,6 +587,41 @@ class FakeTransport:
                      P.CMD_SET_MOTION_MODE, P.CMD_MOVE_JS, P.CMD_MOVE_MIT,
                      P.CMD_MOVE_MIT_ALL, P.CMD_FF_PRESET):
             self._push(_ack(cmd))
+        elif cmd == P.CMD_SET_JOINT_MOTION:           # 0x0D: idx + speed/vel/acc/jerk
+            # ⚠ 逐条照固件 `usb_cmd.c` 的 `CMD_SET_JOINT_MOTION`:
+            # 长度(0x01) -> f32 有限性(0x02, USB 层) -> params_set_joint_motion
+            # (idx / >0 / speed<=vel / acc<=1000 / jerk<=10000 / vel<=hw, 0x02)。
+            # 全部校验通过才写 —— 任一非法一个字段都不改 (原子)。
+            if len(payload) < 17:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+            else:
+                idx = payload[0]
+                sp, vm, am, jk = struct.unpack_from("<ffff", payload, 1)
+                vals = (sp, vm, am, jk)
+                if not all(math.isfinite(v) for v in vals):
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                elif (idx >= self.n
+                      or any(v <= 0.0 for v in vals)
+                      or sp > vm
+                      or am > 1000.0 or jk > 10000.0
+                      or vm > self.speed_hw_max[idx]):
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                else:
+                    self.joint_motion[idx].update(
+                        speed_limit=sp, vel_max=vm, acc_max=am, jerk=jk)
+                    self._push(_ack(cmd))
+        elif cmd == P.CMD_GET_JOINT_MOTION:           # 0x0E: idx -> RSP_JOINT_MOTION(0x58)
+            if len(payload) != 1:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+            elif payload[0] >= self.n:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+            else:
+                idx = payload[0]
+                m = self.joint_motion[idx]
+                body = bytes([idx]) + struct.pack(
+                    "<ffff", m["speed_limit"], m["vel_max"],
+                    m["acc_max"], m["jerk"])
+                self._push(P.pack_frame(P.RSP_JOINT_MOTION, body))
         elif cmd == P.CMD_SET_JOINT_PARAM:            # 0x22: idx + kp,kd,tau_max
             if len(payload) < 13:
                 self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
@@ -583,17 +639,17 @@ class FakeTransport:
             # (SDK 在本地 `_check_idx` 就拦了)。
             #
             # ⚠ **`0x02` 这一层只建模了 `idx` / 空区间两格, 不是"值校验完整"**。固件那条
-            # `0x02` 来自 `params_set_joint_limits` (`params.c:59-92`), 它还有两个桩**没有**
-            # 的层:
-            #   ① **钳位层** (`[N-6 fix]`): 两个值先各自钳到本关节**编译期**软限位
-            #      (`joint_limit_macros.h` 的 JL_QMIN/MAX), 钳后 `nmin >= nmax` 才回 `0x02`。
+            # `0x02` 来自 `params_set_joint_limits` (1.14.3: `params.c:141-178`), 它还有
+            # 两个桩**没有**的层:
+            #   ① **钳位层** (1.14.3): 两个值先各自钳到本关节 ±PMAX (`defaults.c` 的
+            #      limits.q_max; J1/J2 12.566, 其余 12.5), 钳后 `nmin >= nmax` 才回 `0x02`。
             #      桩直接存原值 ⇒ 两格假绿:
-            #        `set_joint_limits(0, 5.0, 6.0)` (失能): 固件 clamp(5.0)=clamp(6.0)
-            #        =2.809547 ⇒ **ERR{0x23,0x02}**; 桩 **ACK 并把 (5.0,6.0) 存进参数表**。
-            #        `set_joint_limits(0, -15.0, 15.0)`: 固件 ACK 但**静默收窄**到 ±2.809547;
-            #        桩**原样存 ±15** (放宽 = 等价关掉 safety_check 的位置包络)。
-            #   ② **`[P2-12]` 层**: `fresh` 且有反馈时, 把**当前实测位置**关在新区间外的
-            #      请求也回 `0x02` (该锁存不受 `enabled` 门控 ⇒ "设成功了但臂锁死")。
+            #        `set_joint_limits(0, 13.0, 14.0)`: 固件两者都钳到 12.566 ⇒
+            #        **ERR{0x23,0x02}**; 桩 **ACK 并把 (13.0,14.0) 存进参数表**。
+            #        `set_joint_limits(0, -15.0, 15.0)`: 固件 ACK 但**钳到 ±12.566**;
+            #        桩**原样存 ±15**。
+            #   ② **`[P2-12]` 层**: 有反馈时, 把**当前实测位置**关在新区间外的请求也回
+            #      `0x02` (不受 `enabled` 门控 ⇒ "设成功了但臂锁死"; 真机失能下垂时实测会撞到)。
             # 本段 (段三 §6.4) 只要求门禁一层, 故**不实现**这两层 —— 残余已记在
             # `docs/superpowers/plans/2026-09-19-litearm-python-migration-stage3.md`
             # 的"本段明确不做"表 (含上面两条可失败证据), 别让它悄悄消失。

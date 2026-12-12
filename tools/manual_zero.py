@@ -67,6 +67,7 @@ def main():
     sides = SIDES[args.axis]
 
     arm = None
+    orig = None
     try:
         arm = pa.Arm(port=args.port).connect()
         print(f"固件: {arm.firmware}")
@@ -77,60 +78,71 @@ def main():
         orig = arm.params.get_joint_param(j).value
         print(f"J{args.axis} 原软限位: [{orig.q_min:.6f}, {orig.q_max:.6f}]")
 
-        arm.params.set_joint_limits(j, -1e6, 1e6)   # 固件钳到电机 PMAX
-        wide = arm.params.get_joint_param(j).value
-        print(f"J{args.axis} 已放宽到 [{wide.q_min:.6f}, {wide.q_max:.6f}] "
-              f"(PMAX, RAM-only)")
+        try:
+            arm.params.set_joint_limits(j, -1e6, 1e6)   # 固件钳到电机 PMAX
+            wide = arm.params.get_joint_param(j).value
+            print(f"J{args.axis} 已放宽到 [{wide.q_min:.6f}, {wide.q_max:.6f}] "
+                  f"(PMAX, RAM-only)")
 
-        qs = {}
-        for sign in sides:
-            name = "+" if sign > 0 else "-"
-            input(f"把 J{args.axis} 推到 {name} 挡块，保持不动，然后按 Enter...")
-            q_stop = wait_stable(arm, j)
-            qs[sign] = q_stop
-            print(f"  记录 q{name} = {q_stop:.6f}")
+            qs = {}
+            for sign in sides:
+                name = "+" if sign > 0 else "-"
+                input(f"把 J{args.axis} 推到 {name} 挡块，保持不动，然后按 Enter...")
+                q_stop = wait_stable(arm, j)
+                qs[sign] = q_stop
+                print(f"  记录 q{name} = {q_stop:.6f}")
 
-        errs = {}
-        for sign, q_stop in qs.items():
-            theta = hi if sign > 0 else lo
-            errs[sign] = q_stop - theta
-            tag = "+" if sign > 0 else "-"
-            print(f"  e{tag} = {errs[sign]:+.6f} rad")
+            errs = {}
+            for sign, q_stop in qs.items():
+                theta = hi if sign > 0 else lo
+                errs[sign] = q_stop - theta
+                tag = "+" if sign > 0 else "-"
+                print(f"  e{tag} = {errs[sign]:+.6f} rad")
 
-        if len(errs) == 2:
-            diff = abs(errs[+1] - errs[-1])
-            print(f"  双侧一致性 |e+ - e-| = {diff:.6f} rad "
-                  f"({math.degrees(diff):.3f} deg)")
-            if diff > 0.0087:
-                print("  警告: 一致性超过 0.5 deg，建议检查挡块/推法后重来")
-            e = (errs[+1] + errs[-1]) / 2.0
-        else:
-            e = errs[-1]
-        q_zero = e
-        print(f"  e_final = {e:+.6f} rad; q_zero = {q_zero:+.6f} rad")
+            if len(errs) == 2:
+                diff = abs(errs[+1] - errs[-1])
+                print(f"  双侧一致性 |e+ - e-| = {diff:.6f} rad "
+                      f"({math.degrees(diff):.3f} deg)")
+                if diff > 0.0087:
+                    print("  警告: 一致性超过 0.5 deg，建议检查挡块/推法后重来")
+                e = (errs[+1] + errs[-1]) / 2.0
+            else:
+                e = errs[-1]
+            q_zero = e
+            print(f"  e_final = {e:+.6f} rad; q_zero = {q_zero:+.6f} rad")
 
-        while True:
-            input(f"把失能关节挪到 q~{q_zero:+.6f}，保持不动，然后按 Enter...")
-            q_now = wait_stable(arm, j)
-            delta = q_now - q_zero
-            print(f"  当前 q = {q_now:+.6f}, 与 q_zero 差 {delta:+.6f} rad")
-            if abs(delta) <= 0.02:
-                break
-            print("  还差得远，请再调一下")
+            while True:
+                input(f"把失能关节挪到 q~{q_zero:+.6f}，保持不动，然后按 Enter...")
+                q_now = wait_stable(arm, j)
+                delta = q_now - q_zero
+                print(f"  当前 q = {q_now:+.6f}, 与 q_zero 差 {delta:+.6f} rad")
+                if abs(delta) <= 0.02:
+                    break
+                print("  还差得远，请再调一下")
 
-        if not args.yes:
-            ans = input(f"确认对 J{args.axis} 执行 0x0C 写电机零点？(输入 YES): ")
-            if ans != "YES":
-                print("已取消；0x0C 未执行")
-                return
+            if not args.yes:
+                ans = input(f"确认对 J{args.axis} 执行 0x0C 写电机零点？(输入 YES): ")
+                if ans != "YES":
+                    print("已取消；0x0C 未执行")
+                    return
 
-        arm.motor_zero([j])
-        time.sleep(3.0)
-        q_after, _ = state_q(arm, j)
-        print(f"0x0C 后 J{args.axis} q = {q_after:+.6f} (应~0)")
-
-        arm.params.set_joint_limits(j, orig.q_min, orig.q_max)
-        print(f"J{args.axis} 软限位已恢复: [{orig.q_min:.6f}, {orig.q_max:.6f}]")
+            arm.motor_zero([j])
+            time.sleep(3.0)
+            q_after, _ = state_q(arm, j)
+            print(f"0x0C 后 J{args.axis} q = {q_after:+.6f} (应~0)")
+        finally:
+            # ⚠ 恢复必须覆盖正常结束、取消 (return) 与中途异常 —— 否则 RAM 里会留下
+            # 放宽后的限位，直到重启。固件的当前位守卫可能拒绝恢复 (例如关节还停在
+            # 挡块上、已越出原限位)，这时只能明确告警，不能静默吞掉。
+            if orig is not None:
+                try:
+                    arm.params.set_joint_limits(j, orig.q_min, orig.q_max)
+                    print(f"J{args.axis} 软限位已恢复: "
+                          f"[{orig.q_min:.6f}, {orig.q_max:.6f}]")
+                except Exception as exc:  # noqa: BLE001 - 收尾不能掩盖原始异常
+                    print(f"⚠ J{args.axis} 恢复原限位失败: {exc}")
+                    print("  RAM 里可能仍是放宽值；请把关节挪回原限位内后手动恢复，"
+                          "或重启固件回默认。")
 
     finally:
         if arm is not None:

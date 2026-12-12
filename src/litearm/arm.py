@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 import os
 import struct
 import threading
@@ -2402,6 +2403,10 @@ class Arm:
         else:
             mask = 0
             for a in axes:
+                # ⚠ 不做 `int(a)` 截断: `2.9` 会静默落到 J3, `True` 会落到 J2 ——
+                # 都是"命令发给了没打算动的轴"的不可逆错误 (0x0C 覆盖编码器零点)。
+                if isinstance(a, bool) or not isinstance(a, numbers.Integral):
+                    raise InvalidCommandError(f"关节索引需为整数: {a!r}")
                 i = int(a)
                 if not 0 <= i < n:
                     raise InvalidCommandError(f"关节索引越界: {a} (有效 0..{n - 1})")
