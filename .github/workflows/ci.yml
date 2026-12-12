@@ -42,7 +42,9 @@ jobs:
 
       # 安装后先跑最小离线测试，再验证构建。
       - name: Install
-        run: python -m pip install -e . pytest
+        # numpy: `tests/test_collision.py` imports `litearm.collision`, which needs
+        # numpy at module import (the test only fakes pinocchio).
+        run: python -m pip install -e . pytest numpy
 
       - name: Import smoke
         run: python -c "import litearm; print(litearm.__version__)"
