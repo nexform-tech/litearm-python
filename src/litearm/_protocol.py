@@ -44,8 +44,9 @@ CMD_MOTOR_ZERO = 0x0C
 #: [2026-12-01] 逐关节运动限制 (**RAM-only**; 重启回固件默认):
 #:   0x0D payload = idx u8 + speed_limit/vel_max/acc_max/jerk f32×4 = 17B;
 #:   0x0E payload = idx u8 -> RSP_JOINT_MOTION(0x58) idx + 4×f32 = 17B。
-#:   tau_max 仍走 0x22 (可经 0x25 保存)。固件校验: 全部有限且 >0;
-#:   speed_limit <= vel_max <= limits.dq_max; acc<=1000; jerk<=10000。
+#:   tau_max 仍走 0x22 (可经 0x25 保存)。固件校验 (1.14.3 起): 全部有限且 >0;
+#:   speed_limit <= vel_max <= speed_hw_max (6.283/6.283/5.864/5.864/20.944×3);
+#:   acc<=1000; jerk<=10000。
 CMD_SET_JOINT_MOTION = 0x0D
 CMD_GET_JOINT_MOTION = 0x0E
 CMD_ENABLE = 0x10
@@ -71,7 +72,12 @@ CMD_PARAM_RESET = 0x36
 # 未使能 -> ERR{0x2A,0x03}
 CMD_HOME = 0x2A
 CMD_SET_FF_VEC = 0x26        # item(1B)+f32[7]: 1 friction/2 ki/3 i_max/4-6 wall/7 gs/8 is
-                             #   9-11 摩擦 v2 (fv/fc0/fc1) / 15 kd_extra
+                             #   9-11 摩擦 v2 (fv/fc0/fc1) / 15 kd_extra / 16 drag_gain
+                             #   [1.14.3] 17..31 逐关节安全/限制: temp_warning_c /
+                             #   temp_warning_cycles / fb_stable_frames / pos_margin_rad /
+                             #   pos_recover_band_rad / overspeed_factor /
+                             #   pos/overspeed/follow/motor_err debounce / hold_kp_scale /
+                             #   hold_kd_scale / zg_drag_kd / following_error / jf_vel_max
                              #
                              # [固件 1.11.0] item 12/13/14 (zg_kp/zg_kd/zg_damping)
                              #   **已删除** (零重力改为无状态律, 不再有弹簧机), 编号
@@ -95,17 +101,20 @@ CMD_SET_FF_SCALAR = 0x28     # item+sub+f32: 1 fric_db/2 margin/3 slew/4 payload
                              #   [固件 1.12.0] item 10 全局 drag_gain 已删除,
                              #   改为 0x26 item16 逐关节 drag_gain
                              #   17 wall_fw_kd / 18 hold_kp_gain (§6.2)
+                             #   [1.14.3] 32 watchdog_timeout_s / 33 fb_stale_s /
+                             #   34 status_rate_hz (只接受 100/300); sub 必须 0
                              #   [固件 1.11.0] 12 (drag_kd_margin) 与 13..16
                              #   (zg_vel_thr/zg_engage_*) **已删除**, 编号留空不复用
                              #   （写口回 ERR{0x28,0x02}, 读口 0x2C 回 ERR{0x2C,0x02}）
                              #   item 9 保留给 0x2C 的 ff_mask 读回
 CMD_FF_PRESET = 0x31         # u8: 0 全关 / 1 出厂(G+惯量+科氏+摩擦+积分) / 2 全开
 # [readback 0x2B/0x2C] 参数读回 (镜像写口, 纯读)
-CMD_GET_FF_VEC = 0x2B        # item(1B) -> RSP_FF_VEC: [0x4B, item, 7×f32]; item 1..11, 15/16
-                             #   (12..14 已删 -> 显式 ERR{0x2B,0x02})
+CMD_GET_FF_VEC = 0x2B        # item(1B) -> RSP_FF_VEC: [0x4B, item, 7×f32];
+                             #   [1.14.3] 合法集 1..11、15..31 (12..14 -> ERR{0x2B,0x02})
 CMD_GET_FF_SCALAR = 0x2C     # item(1B)+sub(1B) -> RSP_FF_SCALAR: [0x4C, item, sub, f32]
-                             #   item 1..8 + 11 + 17,18; **item 9 = ff_mask (只读)**;
-                             #   item 10 与 12..16 已删 -> 显式 ERR{0x2C,0x02}
+                             #   [1.14.3] 合法集 1..9、11、17、18、32..34;
+                             #   **item 9 = ff_mask (只读)**; item 10、12..16、19..31
+                             #   -> 显式 ERR{0x2C,0x02}
 # [P1 傅里叶辨识采集] 300Hz 控制拍记录/读回 (固件 hal/log_capture.*)
 CMD_LOG_CTRL = 0x2D          # u32 n_ticks LE (0=停/清; 记满自停) -> ACK
 CMD_SET_MODEL_PARAM = 0x30   # body_idx(1B)+f32[10] -> staging (不生效)

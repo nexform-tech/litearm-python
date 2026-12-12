@@ -2496,14 +2496,25 @@ class Arm:
     FF_VEC_ITEMS = {1: "friction", 2: "ki", 3: "i_max", 4: "wall_stiff", 5: "wall_damp",
                     6: "wall_tau_max", 7: "gravity_scale", 8: "inertia_scale",
                     9: "friction_v", 10: "friction_fc0", 11: "friction_fc1",
-                    15: "kd_extra", 16: "drag_gain"}
+                    15: "kd_extra", 16: "drag_gain",
+                    # [1.14.3] 逐关节安全/限制参数
+                    17: "temp_warning_c", 18: "temp_warning_cycles",
+                    19: "fb_stable_frames", 20: "pos_margin_rad",
+                    21: "pos_recover_band_rad", 22: "overspeed_factor",
+                    23: "pos_debounce_cycles", 24: "overspeed_debounce_cycles",
+                    25: "follow_debounce_cycles", 26: "motor_err_debounce_cycles",
+                    27: "hold_kp_scale", 28: "hold_kd_scale",
+                    29: "zg_drag_kd", 30: "following_error", 31: "jf_vel_max"}
     #: 0x28 item -> 含义 (对照表, 同上述: 是否支持由固件判)
     #: 12 (drag_kd_margin) 与 13..16 (zg_vel_thr/zg_engage_*) 随固件 1.11.0 删除。
     FF_SCALAR_ITEMS = {1: "fric_db", 2: "wall_margin", 3: "friction_slew",
                        4: "payload_mass", 5: "payload_com", 6: "gravity",
                        7: "friction_model", 8: "fric_v2_eps",
                        11: "drag_db",
-                       17: "wall_fw_kd", 18: "hold_kp_gain"}
+                       17: "wall_fw_kd", 18: "hold_kp_gain",
+                       # [1.14.3] 全局安全/通信参数
+                       32: "watchdog_timeout_s", 33: "fb_stale_s",
+                       34: "status_rate_hz"}
     #: 0x2C 只读 item (写口不接受的)
     FF_SCALAR_RO_ITEMS = {9: "ff_mask"}
 

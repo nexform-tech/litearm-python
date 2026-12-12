@@ -50,8 +50,9 @@ class JointParam:
 class JointMotion:
     """固件 `RSP_JOINT_MOTION(0x58)` 的 17B 应答: idx + speed/vel/acc/jerk。
 
-    ⚠ 这四项是 **RAM-only** (2026-12-01 起; 不进 flash v12): 重启回固件默认,
-    不会随 `save_params()` 持久化。需要长期值请改 `defaults.c` 的逐关节表。
+    ⚠ 这四项是 **RAM-only** (2026-12-01 起; flash v13 的可持久化子集仍不含它们):
+    重启回固件默认, 不会随 `save_params()` 持久化。需要长期值请改 `defaults.c`
+    的逐关节表。
     """
 
     idx: int
@@ -98,10 +99,13 @@ class JointParams:
                          acc_max: float, jerk: float) -> None:
         """改写单关节运动限制 (0x0D, **RAM-only**; 重启回默认)。
 
-        固件校验: 全部有限且 >0; `speed_limit <= vel_max <= limits.dq_max`;
+        固件校验 (1.14.3 起): 全部有限且 >0;
+        `speed_limit <= vel_max <= speed_hw_max`，其中逐关节硬件上限为
+        **6.283 / 6.283 / 5.864 / 5.864 / 20.944 / 20.944 / 20.944 rad/s**
+        (24V 空载最大转速; 不是 MIT 量化量程 `limits.dq_max`)；
         `acc_max <= 1000 rad/s²`; `jerk <= 10000 rad/s³`; 任一非法回
         `ERR{0x0D,0x02}` 且一个字段都不改 (原子)。
-        ⚠ `save_params()` **不会**保存这四项 (不在 flash v12 的可持久化子集);
+        ⚠ `save_params()` **不会**保存这四项 (不在 flash v13 的可持久化子集);
         长期值改 `defaults.c` 的逐关节表。`tau_max` 仍走 `set_joint_param`。
         """
         idx = self._check_idx(idx)
@@ -145,7 +149,7 @@ class JointParams:
     def get_joint_motion(self, idx: int, timeout: float = 1.0) -> "Msg[JointMotion]":
         """读回单关节运动限制 (0x0E -> `RSP_JOINT_MOTION(0x58)`)。
 
-        ⚠ 返回的是**当前 RAM 生效值**; 重启回固件默认 (这四项不存 flash v12)。
+        ⚠ 返回的是**当前 RAM 生效值**; 重启回固件默认 (flash v13 起仍不含这四项)。
         """
         idx = self._check_idx(idx)
         arm = self._arm
