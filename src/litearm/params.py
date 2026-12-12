@@ -5,8 +5,9 @@
 
 与 FF/动力学调参族 (留在 `Arm` 上) 的分工: 那一族是**前馈/控制律**参数
 (0x26/0x27/0x28/0x31 + 读回 0x2B/0x2C); 本模块是**关节级** MIT 刚度/阻尼/力矩钳幅与
-软限位。两者都是 RAM 生效, 持久化统一走 `Arm.save_params()` (0x25) ——
-⚠ 那是**不可逆的 flash 写**且须先失能, 调用前先读 `Arm.save_params()` 的警告。
+软限位。0x22/0x23 的改动可经 `Arm.save_params()` (0x25) 持久化; 0x0D/0x0E 的
+四项**不在 flash 的可持久化子集里**, 重启回固件默认。
+⚠ `save_params()` 是**不可逆的 flash 写**且须先失能, 调用前先读它的警告。
 
 固件侧载荷与错误码见 `litearm-stm32/User/litearm/hal/usb_cmd.c` 的
 `CMD_SET_JOINT_PARAM`/`CMD_SET_JOINT_LIMITS`/`CMD_GET_JOINT_PARAM`/`CMD_PARAM_RESET` 分支。
@@ -115,15 +116,19 @@ class JointParams:
 
     # ---- 0x23 ----
     def set_joint_limits(self, idx: int, q_min: float, q_max: float) -> None:
-        """改写单关节软限位 (RAM)。固件要求 `q_min < q_max`。
+        """改写单关节软限位 (立即生效于 RAM; 可用 :meth:`Arm.save_params` 持久化)。
 
-        ⚠⚠ **写入是"照编译期默认值取交集", 而且静默** —— 固件只收窄: 放宽请求
-        (**包括写回当前值**) 会被**接受、回 ACK、且值不变**, 不报错。
-        所以本方法**是幂等的**, 但**不能拿它当写口自检** —— 想确认写没写进去只能
-        :meth:`get_joint_param` 回读。
-        `ERR{0x23,0x02}` 的触发条件是 NaN / 交集为空 (`q_min >= q_max`) / idx 越界,
-        **不含放宽** (固件原文: "固件只许收窄, 照编译期默认值取交集")。
-        ⚠ **收窄在 RAM 里不可逆**: 交集只会越取越小, 不重启回不去。
+        固件 **1.14.3 起允许放宽**: 两个边界先各自钳到本关节的 ±PMAX
+        (J1/J2 为 12.566 rad, 其余为 12.5 rad), 再要求 `q_min < q_max`。
+        更老的固件仍是"只许收窄"语义 —— 放宽请求 (**包括写回当前值**) 会被
+        **接受、回 ACK、但值不变**。
+
+        `ERR{0x23,0x02}`: NaN / ±Inf、钳位后区间为空 (`q_min >= q_max`)、idx 越界,
+        或 **新限位关不住当前反馈位** ([P2-12] 当前位守卫, 失能态也生效)。
+        `ERR{0x23,0x03}`: 武装中且该轴的当前参考/在途轨迹目标落在新区间之外。
+        ⚠ 写入后仍建议 :meth:`get_joint_param` 回读, 确认实际值 (尤其被 ±PMAX 钳位时)。
+        ⚠ 不调用 `save_params()` 则重启回编译期默认; 调用它会把当前限位一并写进
+        flash (0x25 整扇区擦写, 须先失能, 不可逆)。
         """
         idx = self._check_idx(idx)
         if not float(q_min) < float(q_max):

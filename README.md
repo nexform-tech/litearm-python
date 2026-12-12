@@ -391,6 +391,9 @@ p = arm.params.get_joint_param(0).value         # J1's kp / kd / tau_max / soft 
 arm.params.set_joint_param(0, 30.0, 1.0, 20.0)  # idx, kp, kd, tau_max
 for jp in arm.params.all_joint_params():
     print(jp.idx, jp.kp, jp.q_min, jp.q_max)
+
+m = arm.params.get_joint_motion(0).value        # 0x0E: speed/vel/acc/jerk
+arm.params.set_joint_motion(0, 3.0, 6.283, 16.0, 320.0)  # 0x0D, RAM-only, reboot resets
 ```
 
 ### Dynamics model (`arm.model.*`)

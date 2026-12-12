@@ -533,22 +533,42 @@ This group has not been fully verified on hardware, see
 ```python
 set_joint_param(idx, kp, kd, tau_max)
 set_joint_limits(idx, q_min, q_max)
+set_joint_motion(idx, speed_limit, vel_max, acc_max, jerk)
+get_joint_motion(idx, timeout=1.0) -> Msg[JointMotion]
 get_joint_param(idx, timeout=1.0) -> Msg[JointParam]
 all_joint_params() -> list[JointParam]
 reset_factory()
 ```
 
 `JointParam`: `idx`, `kp`, `kd`, `tau_max`, `q_min`, `q_max`.
+`JointMotion`: `idx`, `speed_limit`, `vel_max`, `acc_max`, `jerk`.
 
-`set_joint_limits()` **only narrows**, and it does so **silently**: the firmware intersects the
-request with its compile-time default and answers `ACK`. A widening request — including
-**writing the current values back** — is therefore accepted with **no error and no change**.
-So the call *is* idempotent, but it also **cannot be used to confirm that a write landed**;
-read back with `get_joint_param()`. `ERR{0x23,0x02}` is for a NaN, an empty intersection
-(`q_min >= q_max`) or an out-of-range `idx` — **not** for widening.
-⚠ Narrowing is **irreversible in RAM**: the intersection only ever shrinks, so there is no way
-to widen back without a power cycle. `reset_factory()` requires the disabled state and is
-irreversible.
+`set_joint_limits()` writes the per-joint soft limits in RAM; **`save_params()` can persist
+them** (0x25 full-sector erase, requires the disabled state, irreversible). Without saving, a
+reboot restores the compile-time defaults.
+
+Firmware 1.14.3 and later **allows widening**: each bound is clamped to the joint's ±PMAX
+(12.566 rad for J1/J2, 12.5 for the others), then `q_min < q_max` is required. Older firmware
+still narrows only — a widening request (including writing the current values back) is accepted
+with an ACK but does not change the value.
+`ERR{0x23,0x02}`: NaN / ±Inf, an empty interval after clamping, an out-of-range `idx`, or **the
+new interval does not contain the current feedback position** (the `[P2-12]` guard, active even
+when disabled). `ERR{0x23,0x03}`: armed, and the axis's current reference or in-flight
+trajectory target lies outside the new interval. Read back with `get_joint_param()` to confirm
+the actual value (especially after ±PMAX clamping).
+
+**Per-joint motion limits (0x0D/0x0E, RAM-only):**
+
+```python
+arm.params.set_joint_motion(idx, speed_limit, vel_max, acc_max, jerk)
+m = arm.params.get_joint_motion(idx).value   # JointMotion
+```
+
+All four values must be finite and > 0, with `speed_limit <= vel_max <=` that joint's hardware
+limit (6.283 / 6.283 / 5.864 / 5.864 / 20.944×3 rad/s), `acc_max <= 1000`, and
+`jerk <= 10000`; any invalid value rejects the whole frame (`ERR{0x0D,0x02}`, atomic — no field
+is changed). `idx` is 0-based. **These four fields are not in flash**: `save_params()` does not
+persist them, and a reboot restores the firmware defaults.
 
 ### 5.9 `arm.model.*` — online dynamics model import
 

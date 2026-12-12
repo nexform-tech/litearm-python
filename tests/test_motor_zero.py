@@ -63,6 +63,17 @@ def test_invalid_axes_rejected_locally():
         arm.close()
 
 
+def test_non_integer_axes_rejected_locally():
+    arm, t = _arm()
+    try:
+        for bad in ([2.9], [0.0], [True], ["1"]):
+            with pytest.raises(InvalidCommandError):
+                arm.motor_zero(bad)
+        assert _sent(t) == []
+    finally:
+        arm.close()
+
+
 def test_old_firmware_reports_unsupported():
     arm, t = _arm(fw="Litearm1.12.3-7J")
     t.unknown_cmds.add(P.CMD_MOTOR_ZERO)

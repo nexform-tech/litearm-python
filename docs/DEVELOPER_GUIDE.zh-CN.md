@@ -502,16 +502,29 @@ joint_follow(q, dq, kp, kd)
 ```python
 set_joint_param(idx, kp, kd, tau_max)
 set_joint_limits(idx, q_min, q_max)
+set_joint_motion(idx, speed_limit, vel_max, acc_max, jerk)
+get_joint_motion(idx, timeout=1.0) -> Msg[JointMotion]
 get_joint_param(idx, timeout=1.0) -> Msg[JointParam]
 all_joint_params() -> list[JointParam]
 reset_factory()
 ```
 
 `JointParam`：`idx`、`kp`、`kd`、`tau_max`、`q_min`、`q_max`。
+`JointMotion`：`idx`、`speed_limit`、`vel_max`、`acc_max`、`jerk`。
 
-`set_joint_limits()` **只许收窄**，而且是**静默地收窄**：固件把请求**照编译期默认值取交集**后回 `ACK`。所以放宽请求——**包括写回当前值**——会被**接受、不报错、值也不变**。
-也就是说它**是幂等的**，但**不能拿它当写口自检**：想确认写没写进去，只能 `get_joint_param()` 回读。`ERR{0x23,0x02}` 的触发条件是 NaN / 交集为空（`q_min >= q_max`）/ `idx` 越界，**不含放宽**。
-⚠ **收窄在 RAM 里不可逆**：交集只会越取越小，不重启回不去。`reset_factory()` 要求失能态，且不可逆。
+`set_joint_limits()` 写的是 RAM 中的逐关节软限位，**可通过 `save_params()` 持久化**（0x25 整扇区擦写，须先失能，不可逆）；不保存则重启回编译期默认。
+
+固件 1.14.3 起**允许放宽**：两个边界先各自钳到本关节的 ±PMAX（J1/J2 12.566 rad，其余 12.5 rad），再要求 `q_min < q_max`。更老的固件仍是“只许收窄”：放宽请求（包括写回当前值）会被接受、回 ACK，但值不变。
+`ERR{0x23,0x02}`：NaN / ±Inf、钳位后区间为空、`idx` 越界，或**新限位关不住当前反馈位**（`[P2-12]` 当前位守卫，失能态也生效）。`ERR{0x23,0x03}`：武装中且该轴当前参考/在途轨迹目标在新区间外。写入后仍建议 `get_joint_param()` 回读，确认实际值（尤其被 ±PMAX 钳位时）。
+
+**逐关节运动限制（0x0D/0x0E，RAM-only）**：
+
+```python
+arm.params.set_joint_motion(idx, speed_limit, vel_max, acc_max, jerk)
+m = arm.params.get_joint_motion(idx).value   # JointMotion
+```
+
+四项均须 finite 且 > 0，且 `speed_limit <= vel_max <= 该关节硬件上限`（6.283 / 6.283 / 5.864 / 5.864 / 20.944×3 rad/s）、`acc_max <= 1000`、`jerk <= 10000`；任一非法整帧拒绝（`ERR{0x0D,0x02}`，原子，一个字段都不改）。`idx` 为 0-based。**这四项不进 flash**：`save_params()` 不保存它们，重启回固件默认值。
 
 ### 5.9 `arm.model.*` —— 动力学模型在线导入
 
