@@ -116,10 +116,10 @@ class JointParams:
 
     # ---- 0x23 ----
     def set_joint_limits(self, idx: int, q_min: float, q_max: float) -> None:
-        """改写单关节软限位 (立即生效于 RAM; 可用 :meth:`Arm.save_params` 持久化)。
+        """改写单关节软限位 (立即生效于 RAM; 收窄后的值可经 :meth:`Arm.save_params` 持久化)。
 
-        固件 **1.14.3 起允许放宽**: 两个边界先各自钳到本关节的 ±PMAX
-        (J1/J2 为 12.566 rad, 其余为 12.5 rad), 再要求 `q_min < q_max`。
+        固件 **1.14.1 起允许放宽** (1.14.2 起两个边界先各自钳到本关节的 ±PMAX:
+        J1/J2 为 12.566 rad, 其余为 12.5 rad), 再要求 `q_min < q_max`。
         更老的固件仍是"只许收窄"语义 —— 放宽请求 (**包括写回当前值**) 会被
         **接受、回 ACK、但值不变**。
 
@@ -127,7 +127,10 @@ class JointParams:
         或 **新限位关不住当前反馈位** ([P2-12] 当前位守卫, 失能态也生效)。
         `ERR{0x23,0x03}`: 武装中且该轴的当前参考/在途轨迹目标落在新区间之外。
         ⚠ 写入后仍建议 :meth:`get_joint_param` 回读, 确认实际值 (尤其被 ±PMAX 钳位时)。
-        ⚠ 不调用 `save_params()` 则重启回编译期默认; 调用它会把当前限位一并写进
+        ⚠ **放宽只对 RAM 有效**: 固件从 flash 载入时会把 q_min/q_max 重新钳回编译期
+        默认范围 (`flash_store.c` 的 `apply_loaded`)；即使随后调用 `save_params()`,
+        重启后放宽过的边界仍会回到默认范围。不要把放宽后的值当成可持久化配置。
+        ⚠ 不调用 `save_params()` 则重启回编译期默认; 调用它会把当前收窄后的限位写进
         flash (0x25 整扇区擦写, 须先失能, 不可逆)。
         """
         idx = self._check_idx(idx)
@@ -182,3 +185,5 @@ class JointParams:
         ⚠ 失败时固件保持 RAM 与 flash 一致 (先失效 flash 再重载 RAM), 回出的 ERR 是真话。
         """
         self._arm._cmd(P.CMD_PARAM_RESET, b"", "reset_factory", timeout=2.5)
+        # 固件恢复出厂后 status_rate_hz 回默认 100Hz (flash 也失效了)
+        self._arm._status_hz = P.STATUS_HZ

@@ -593,15 +593,25 @@ python3 examples/01_hello.py
 
 ## Development
 
-This repository does not ship a test suite. Verify a change with a minimal smoke check:
+The repository ships an offline test suite under `tests/` (CI runs `python -m pytest -q`).
+After installing the package, run:
 
 ```bash
-pip install -e .
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+Cross-repo tests (`tests/test_smoke.py::FirmwareItemSetTest` and
+`tests/test_firmware_model_consistency.py`) run when `LITEARM_FW_DIR` points at a firmware
+checkout or a sibling `litearm-stm32` tree is present, and are skipped otherwise. Minimal smoke
+check and package build:
+
+```bash
 python3 -c "import litearm; print(litearm.__version__)"
 python3 -m build                     # after pip install build
 ```
 
-`litearm.testing.FakeTransport` is still shipped. To write your own offline tests, replace
+`litearm.testing.FakeTransport` is shipped. To write your own offline tests, replace
 `SerialTransport` with it; no hardware is needed.
 
 On Windows use `env.ps1` / `env.cmd` and `run_example.ps1` / `run_example.cmd`.

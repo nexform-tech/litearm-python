@@ -48,7 +48,8 @@ from _common import make_arm, parse_args
 #: 发笛卡尔命令前的安全起点 —— 明显弯折, 远离零位(伸直)那个奇异位形。
 #: ⚠ 零位上 `move_l`/`move_c`/`move_path` 会被固件的 `CART_MAX_IK_STEP` 闸门拒
 #:   (`IKError: err=1`, 臂一步没动 —— 安全, 但这个样例就白跑了)。详见 03_move_p.py
-#:   的 docstring: `move_p` 那条路**没有**这道闸门, 更要先离开奇异位形。
+#:   的 docstring: `move_p` 自 1.10.2 起也有同阈值的解跳变闸 (异步回 ERR{0x02,0x03}),
+#:   两者都建议先离开奇异位形。
 AWAY_FROM_SINGULAR = [0.0, -0.5, 0.0, -1.0, 0.0, 0.0, 0.0]
 
 

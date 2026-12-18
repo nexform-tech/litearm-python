@@ -11,7 +11,7 @@
 本样例负责把 xyz **量出来**并调一次 `set_tcp_offset()`; rpy 由装配决定 (该机夹爪是绕
 法兰 z 转 90° 装的), 用 `--rpy` 传进来, 默认 0 0 0。
 
-顺带拆掉一个最常见的混淆: `set_payload(mass, com)` (样例 05) **不是** TCP 标定 ——
+顺带拆掉一个最常见的混淆: `set_payload(mass, com)` (样例 09_payload_identify.py) **不是** TCP 标定 ——
 它是重力前馈用的点质量, 改它不会让 `get_tcp()` 少 6 厘米。判据: 末端差几厘米 = TCP
 问题; 挂上工具后下沉 / 发软 / 超调 = payload 问题。
 
@@ -303,7 +303,7 @@ def main():
             print(f"\n已写 {arm.save_tool(args.save)}")
         else:
             print(f"\n要跨会话保留: arm.save_tool()  (默认 {arm.tool_config_path()})")
-        print("⚠ 工具的**重量**是另一件事: set_payload(mass, com) —— 见样例 05")
+        print("⚠ 工具的**重量**是另一件事: set_payload(mass, com) —— 见样例 09_payload_identify.py")
     finally:
         arm.close()
 

@@ -142,9 +142,9 @@ class Msg(Generic[T]):
 
 `hz` = 该类帧自本会话首次到达起的平均频率，**样本不足 2 条时为 `0.0`**。
 
-- 被动连续流（`RSP_STATUS`，100 Hz）：两三帧后收敛到约 100，链路空闲不会衰减。
+- 被动连续流（`RSP_STATUS`，默认 100 Hz；固件 1.14.3+ 可设 300 Hz）：两三帧后收敛到实际帧率，链路空闲不会衰减。
 - 单发请求/应答式的 4 个：一次调用只到一帧，**第一次调用必然 `hz == 0.0`**。
-- `diag.kin_bench()` **不在**上面那一组：它的回执是**连续两帧**（耗时帧 + LINK 帧），所以 `hz` 在它上面没有意义。
+- `diag.kin_bench()` **不在**上面那一组：它的回执是**连续三帧**（耗时帧 + LINK 帧 + LINKS 逐轴帧；旧固件 1~2 帧，靠短超时兼容），所以 `hz` 在它上面没有意义。
 - `reconnect()` 后归零。
 
 那 4 个请求/应答式入口是 `params.get_joint_param`、`model.get_body`、`model.get_jm` 与
@@ -278,7 +278,7 @@ set_speed(percent)
 
 | 方法 | 注意 |
 | --- | --- |
-| `move_p` | 只收单个位姿，传序列抛 `InvalidCommandError`。到位判据是 TCP 容差 |
+| `move_p` | 只收单个位姿，传序列抛 `InvalidCommandError`。到位判据是 TCP 容差。⚠ 固件 1.10.2 起有**解跳变闸**：IK 解与当前关节差 >0.35 rad 直接拒；后台 IK 失败/被拒会先 ACK 再异步回 `ERR{0x02,code}`，SDK 会立刻抛 `CommandRejectedError`（更老固件不发该 ERR，才退化为超时）。只适合近场点动；远目标用 `move_l` / `move_path` |
 | `move_l` / `move_c` / `move_path` | 返回 `CartPlan`。`wait` **只决定要不要等臂"停稳"**：`wait=True`（默认）阻塞到停稳并填好 `settled` / `q_final` / `settle_err_rad`；`wait=False` 在固件的规划应答一到就返回——此时臂**还在动**，那三个字段是"**没等**"，不是"没到位"。**两种取值都会阻塞到那条应答**，`wait=False` 不是非阻塞调用 |
 | `move_c` | `start` 必须与调用时的实测 TCP 一致（容差 6 mm / 0.03 rad），写成 `arm.get_tcp().value`。超差是**本地**校验，抛 `InvalidCommandError` —— 上面那句 `CartesianPlanError` 只管固件自己的拒绝（err 1/2/3）。⚠ 共线判据（`err=2`）有**尺度门槛**：三点相距 20 mm 会被接受并规划出来，相距 100 mm 才拒 |
 | `poll_cart()` | 只读收集器的待认领队列，不碰链路。⚠ **它不是"取 `wait=False` 结果"的手段**——压根没有可取的结果：两种 `wait` 取值都在返回前把应答消费掉了，所以调用它只会拿到 `None`。它唯一的真实用途是取回**入口 ACK 超时**（`MotionTimeoutError`）那条命令的结局——那条路径刻意留下了没人认领的 token |
@@ -407,13 +407,16 @@ set_gravity_vector(g)                    # 长度 3
 
 全局项：32 `watchdog_timeout_s` 0.05..2.0 s，33 `fb_stale_s` 0.08..0.5 s，
 34 `status_rate_hz` **只接受 100 或 300**（`sub` 必须为 0）。item 17–31 越界或整数项
-非整数时**整组拒绝**，不钳位。
+非整数时**整组拒绝**，不钳位。⚠ 34 会持久化到 flash；SDK 在 `connect()` 时读回
+实际帧率、在 `set_ff_scalar(34, ...)` / `reset_factory()` 后同步，用它换算到位判据的
+帧间位移阈值。若把 32 调小到 0.1 s 以下，流式命令的重发周期与零重力保活周期（默认
+0.04 s）也要相应缩短。
 
 item 12~14（`zg_kp` / `zg_kd` / `zg_damping`）与 `set_ff_scalar` 的 item 12~16
 （`drag_kd_margin`、`zg_vel_thr`、`zg_engage_*`）随**固件 1.11.0 的零重力无状态律**
 一并删除，编号留空不复用，固件对它们回 `ERR{cmd,0x02}`；1.10.x 固件仍可读写。
 
-**1.14.3 的精确可写集**（由 `tests/test_smoke.py` 的 `FirmwareItemSetTest` 从固件源码现解后对拍；需设 `LITEARM_FW_DIR`）：
+**1.14.3+（1.14.4 对拍一致）的精确可写集**（由 `tests/test_smoke.py` 的 `FirmwareItemSetTest` 从固件源码现解后对拍；需设 `LITEARM_FW_DIR`）：
 
 - `0x26`：**1..11、15..31**（12..14 已删）
 - `0x28`：**1..8、11、17、18、32..34**（item 9 保留给 `0x2C` 读 `ff_mask`；10 与 12..16 已删）
@@ -512,9 +515,14 @@ reset_factory()
 `JointParam`：`idx`、`kp`、`kd`、`tau_max`、`q_min`、`q_max`。
 `JointMotion`：`idx`、`speed_limit`、`vel_max`、`acc_max`、`jerk`。
 
-`set_joint_limits()` 写的是 RAM 中的逐关节软限位，**可通过 `save_params()` 持久化**（0x25 整扇区擦写，须先失能，不可逆）；不保存则重启回编译期默认。
+`set_joint_limits()` 写的是 RAM 中的逐关节软限位，**收窄后的值可通过 `save_params()` 持久化**
+（0x25 整扇区擦写，须先失能，不可逆）；不保存则重启回编译期默认。
+⚠ **放宽只对 RAM 有效**：固件 flash 载入时会把 `q_min/q_max` 钳回编译期默认范围
+（`apply_loaded`），所以放宽过的值即使 `save_params()` 也会在重启后回到默认范围。
 
-固件 1.14.3 起**允许放宽**：两个边界先各自钳到本关节的 ±PMAX（J1/J2 12.566 rad，其余 12.5 rad），再要求 `q_min < q_max`。更老的固件仍是“只许收窄”：放宽请求（包括写回当前值）会被接受、回 ACK，但值不变。
+固件 1.14.1 起**允许放宽**（1.14.2 起两个边界先各自钳到本关节的 ±PMAX：
+J1/J2 12.566 rad，其余 12.5 rad），再要求 `q_min < q_max`。更老的固件仍是“只许收窄”：
+放宽请求（包括写回当前值）会被接受、回 ACK，但值不变。
 `ERR{0x23,0x02}`：NaN / ±Inf、钳位后区间为空、`idx` 越界，或**新限位关不住当前反馈位**（`[P2-12]` 当前位守卫，失能态也生效）。`ERR{0x23,0x03}`：武装中且该轴当前参考/在途轨迹目标在新区间外。写入后仍建议 `get_joint_param()` 回读，确认实际值（尤其被 ±PMAX 钳位时）。
 
 **逐关节运动限制（0x0D/0x0E，RAM-only）**：
@@ -588,7 +596,9 @@ kin_bench(timeout=8.0) -> Msg[KinBenchResult]
 
 `KinBenchResult`：`raw`、`timings`、`link`，以及 `crc_errors`、`reply_dropped`、
 `can_tx_fail`、`loop_max_kcycle`、`loop_overruns`、`rx_fifo_lost_motor`、
-`rx_fifo_lost_bridge`、`gsusb_ring_drops`。
+`rx_fifo_lost_bridge`、`gsusb_ring_drops`；固件 1.14.4 新增 `reg_requests`、
+`reg_replies`、`reg_rx_rejected`、`reg_save_aa`、`cmode_unseen` 与
+`rx_status_counts`（`rxs0..rxs6` 逐轴合法状态帧计数）。
 
 它是回链路诊断计数的唯一来源，但**计数器全 0 可能是根本没读到**，
 见[排障 §11](../TROUBLESHOOTING.zh-CN.md#11-kin_bench-的计数器全是-0)。
@@ -895,7 +905,8 @@ src/litearm/
 ```
 
 固件里每条已实现的下行命令都有对应入口，契约落在 `_protocol.COMMAND_COVERAGE`。
-本仓库不再随包提供协议漂移校验测试。
+跨仓漂移校验在 `tests/test_smoke.py::FirmwareItemSetTest`（需 `LITEARM_FW_DIR`）与
+`tests/test_firmware_model_consistency.py`。
 
 ---
 
@@ -922,8 +933,18 @@ litearm-python movej -0.1 0 0 0 0 0 0 --speed 0.3
 
 ## 10. 测试
 
-仓库当前不包含测试套件。要写自己的离线测试，用随包发布的 `litearm.testing.FakeTransport`
-替换 `SerialTransport`：
+仓库随包提供离线测试套件（`tests/`），CI 执行 `python -m pytest -q`。
+
+```bash
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+跨仓对拍用例（`tests/test_smoke.py::FirmwareItemSetTest` 与
+`tests/test_firmware_model_consistency.py`）需 `LITEARM_FW_DIR` 指向固件源码或同级存在
+`litearm-stm32` 仓，否则自动 skip。
+
+要写自己的离线测试，用随包发布的 `litearm.testing.FakeTransport` 替换 `SerialTransport`：
 
 ```python
 import litearm.arm as arm_mod
