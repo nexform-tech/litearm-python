@@ -11,13 +11,14 @@
 要末端走直线/圆弧/多路点见 06_cartesian.py (`move_l`/`move_c`/`move_path`, 固件规划);
 多路点传进 move_p 会抛 InvalidCommandError (旧 movep 的序列重载已移除)。
 
-⚠⚠ **move_p 没有"相邻解跳变"闸门, 别在近奇异位形上用它。** `move_l`/`move_c`/`move_path`
-走 `cart_plan.c`, 那里有 `CART_MAX_IK_STEP = 0.35 rad` 一道闸; `move_p` 走
-`kin_runner_request_move_p` -> 后台 DLS-IK, **一个判据都没有**。于是在近奇异位形(开机
-零位就是)上, 一个 1cm 的目标位姿可以让 IK 选到远支 —— 真机实测 (Litearm1.10.0-7J):
-**J1 转 74°、J3 转 52°, 而末端只动了 1cm, 脚本照样报"到位"**。
-健康位形下同一个调用是 5° 量级 (实测 dq 0.095 rad / 20mm), 所以这不是"move_p 不能用",
-是"**别从奇异位形发**"。本样例因此**先离开奇异位形**再发目标。
+⚠ **move_p 的固件解跳变闸（1.10.2 起）**: 后台 IK 解与当前关节反馈逐轴差
+`> CART_MAX_IK_STEP (0.35 rad)` 或 IK 无解时, 固件先回 ACK 再异步补发
+`ERR{0x02,0x03}`; SDK 的 `move_p()` 会在等待期间消费并立刻抛 `CommandRejectedError`
+(更老固件不发这条 ERR, 退化为 `MotionTimeoutError`)。因此 `move_p` 只适合**近场点动**,
+别指望它从近奇异位形(开机零位就是)大步挪走 —— 更老固件(如 Litearm1.10.0-7J)没有这道
+闸时, 实测一个 1cm 目标就能让 IK 选到远支 (J1 74° / J3 52°, 末端只动 1cm)。健康位形下
+同一个调用是 5° 量级 (实测 dq 0.095 rad / 20mm), 所以这不是"move_p 不能用", 是
+"**别从奇异位形发**"。本样例因此**先离开奇异位形**再发目标。
 
 安全: 需 --go; 先把臂送到一个明显弯折的位形, 再在当前 TCP 上沿 +X 平移 1cm。
       结束时保持使能持位 (不 disable) —— 失能后臂会因自重下垂。

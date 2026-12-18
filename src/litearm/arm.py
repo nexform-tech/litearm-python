@@ -2103,7 +2103,7 @@ class Arm:
         实际走了 51.7 mm(1.72×)。要末端走直线/圆弧/多路点见 :meth:`move_l` /
         :meth:`move_c` / :meth:`move_path` (规划在固件里, 返回 `CartPlan`)。
 
-        ⚠ **固件 1.14.x 的解跳变闸**: 后台 IK 解与当前关节反馈逐轴差
+        ⚠ **固件（1.10.2 起）的解跳变闸**: 后台 IK 解与当前关节反馈逐轴差
         `> CART_MAX_IK_STEP (0.35 rad)` 时直接拒; 或者后台 IK 无解 —— 固件先回
         `ACK`，随后异步补发 `ERR{0x02,code}`。本方法在等待期间消费这条迟到 ERR，
         立刻抛 `CommandRejectedError` (`.cmd == 0x02`)；不会傻等到 `move_timeout`。

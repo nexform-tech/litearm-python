@@ -288,7 +288,7 @@ All planning happens in the firmware; the PC sends points and receives a `0x4E` 
 
 | Method | Caveat |
 | --- | --- |
-| `move_p` | Accepts a single pose only; a sequence raises `InvalidCommandError`. Arrival is judged by TCP tolerance. ⚠ Firmware 1.14.x has an **IK jump gate** (a solution differing by >0.35 rad is rejected); on IK failure/rejection the firmware ACKs then sends a late `ERR{0x02,code}`, which the SDK consumes and raises immediately as `CommandRejectedError` (older firmware sends no ERR and still times out). For short-range jogging; use `move_l` / `move_path` for distant targets |
+| `move_p` | Accepts a single pose only; a sequence raises `InvalidCommandError`. Arrival is judged by TCP tolerance. ⚠ Firmware 1.10.2+ has an **IK jump gate** (a solution differing by >0.35 rad is rejected); on IK failure/rejection the firmware ACKs then sends a late `ERR{0x02,code}`, which the SDK consumes and raises immediately as `CommandRejectedError` (older firmware sends no ERR and still times out). For short-range jogging; use `move_l` / `move_path` for distant targets |
 | `move_l` / `move_c` / `move_path` | Return a `CartPlan`. `wait` decides **only** whether to wait for the arm to *stop*: `wait=True` (default) blocks until it has settled and fills `settled` / `q_final` / `settle_err_rad`; `wait=False` returns as soon as the firmware's plan reply arrives — the arm is still moving and those three fields are left as "not waited for", **not** as "did not arrive". **Both block until that reply**; `wait=False` is not a non-blocking call |
 | `move_c` | `start` must match the measured TCP at call time (tolerance 6 mm / 0.03 rad); write `arm.get_tcp().value`. A mismatch is checked **locally** and raises `InvalidCommandError` — the `CartesianPlanError` above is for the firmware's own rejections (err 1/2/3). ⚠ The collinear check (`err=2`) has a **scale threshold**: three collinear points 20 mm apart are accepted and planned; 100 mm apart is rejected |
 | `poll_cart()` | Reads only the collector's unclaimed queue, does not touch the link. ⚠ **It is not how you collect a `wait=False` result** — there is none to collect: both `wait` values consume the reply before returning, so `poll_cart()` returns `None` after them. Its one real use is recovering the result of a call whose **ACK timed out** (`MotionTimeoutError`) and which therefore left its token unclaimed |
@@ -443,7 +443,7 @@ with the spring-based zero-gravity law; the numbers are retired and the firmware
 `ERR{0x28,0x02}` / `ERR{0x2C,0x02}`. The flash layout moved to v11, so re-import the model
 and parameters after flashing 1.12.0.
 
-**Exact item sets as of 1.14.3** (derived from the firmware source and checked by
+**Exact item sets as of 1.14.3+ (unchanged in 1.14.4)** (derived from the firmware source and checked by
 `FirmwareItemSetTest` in `tests/test_smoke.py`; set `LITEARM_FW_DIR`):
 
 - `0x26`: **1..11, 15..31** (12..14 removed)
@@ -990,7 +990,9 @@ src/litearm/
 ```
 
 Every implemented downstream command in the firmware has an entry point. The contract lives in
-`_protocol.COMMAND_COVERAGE`. This repository no longer ships the protocol-drift test.
+`_protocol.COMMAND_COVERAGE`; cross-repo drift checks live in
+`tests/test_smoke.py::FirmwareItemSetTest` (needs `LITEARM_FW_DIR`) and
+`tests/test_firmware_model_consistency.py`.
 
 ---
 
@@ -1018,7 +1020,18 @@ hard-codes 0.10).
 
 ## 10. Testing
 
-This repository does not ship a test suite. To write your own offline tests, use the shipped
+The repository ships an offline test suite under `tests/`; CI runs `python -m pytest -q`.
+
+```bash
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+Cross-repo tests (`FirmwareItemSetTest` in `tests/test_smoke.py` and
+`tests/test_firmware_model_consistency.py`) run when `LITEARM_FW_DIR` points at a firmware
+checkout or a sibling `litearm-stm32` tree is present, and are skipped otherwise.
+
+To write your own offline tests, use the shipped
 `litearm.testing.FakeTransport` in place of `SerialTransport`:
 
 ```python

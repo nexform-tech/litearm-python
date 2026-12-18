@@ -542,15 +542,23 @@ python3 examples/01_hello.py
 
 ## 开发
 
-仓库当前不包含测试套件。改动后用最小冒烟验证：
+仓库随包提供离线测试套件（`tests/`），CI 执行 `python -m pytest -q`。安装后跑：
 
 ```bash
-pip install -e .
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+跨仓对拍用例（`tests/test_smoke.py::FirmwareItemSetTest` 与
+`tests/test_firmware_model_consistency.py`）需 `LITEARM_FW_DIR` 指向固件源码或同级存在
+`litearm-stm32` 仓，否则自动 skip。最小冒烟与打包验证：
+
+```bash
 python3 -c "import litearm; print(litearm.__version__)"
 python3 -m build                     # 先 pip install build
 ```
 
-`litearm.testing.FakeTransport` 仍随包发布。要写自己的离线测试，用它替换
+`litearm.testing.FakeTransport` 随包发布。要写自己的离线测试，用它替换
 `SerialTransport` 即可，不需要真机。
 
 Windows 用 `env.ps1` / `env.cmd` 与 `run_example.ps1` / `run_example.cmd`。
