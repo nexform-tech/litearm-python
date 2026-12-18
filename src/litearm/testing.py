@@ -185,33 +185,38 @@ KIN_BENCH_TEXT = (
     "RNEA200 800 1500 \n"
     "M200 900 2200 \n"
     "LAW200 50 90 \n"
-    # ⚠ LINK 行的键**按固件 `kin_runner.c:513-560` 的实际发射顺序与命名**抄全 ——
+    # ⚠ LINK 行的键**按固件 1.14.4 `kin_runner.c` 的实际发射顺序与命名**抄全 ——
     #   桩比真机短是这一类缺陷反复漏网的原因 (`rxl0`/`rxl1`/`rbd`/`cmode`… 从前就没有,
     #   于是"解析器漏掉它们"在离线永远测不出来)。
     #   ⚠ `rxl0`/`rxl1` **名字里带数字** —— 解析器必须吃得下。
-    "LINK crc=3 ovf=11 rfd=1 txf=7 rxlen=5 rxl0=13 rxl1=17 rbd=19 "
+    #   1.14.4 在行首新增 rq/rpy/rdrop/raa4/cmu, 并追加第 3 帧 LINKS (rxs0..rxs6)。
+    "LINK rq=41 rpy=39 rdrop=2 raa4=3 cmu=1 "
+    "crc=3 ovf=11 rfd=1 txf=7 rxlen=5 rxl0=13 rxl1=17 rbd=19 "
     "cmode=127 cmb=23 tfe=1 tfd=2 tfc=3 tfs=0 tfm=1 tec=29 rec=31 psr=8 "
     "ebo=0 eep=0 eew=0 epa=0 epd=0 "
     " loop_k=2 ovr=4  flt=12345 /6 st=1 \n"
+    "LINKS rxs0=101 rxs1=102 rxs2=103 rxs3=104 rxs4=105 rxs5=106 rxs6=107 \n"
 )
 
 
 def _split_kin_bench(text, one_frame=False):
-    """把 KIN_BENCH 全文按**真机那样**拆帧 (第 1 帧耗时 / 第 2 帧 LINK 行)。
+    """把 KIN_BENCH 全文按**真机那样**拆帧 (1.14.4: 耗时 / LINK / LINKS 三帧)。
 
-    固件侧 `[H-9 fix 2026-09-13]` 的原话: "把 bench 各项耗时作为第 1 帧先发,
-    再把 LINK 诊断行重置缓冲后作第 2 帧单独发。`usb_cmd_reply` 走 FIFO 保序,
-    上位机按连续两帧组装即可"。
+    固件侧 `[H-9 fix 2026-09-13]` 把耗时与 LINK 拆两帧 (单帧 255B 上限);
+    1.14.4 再把逐轴 `LINKS` 拆成第 3 帧。
 
-    ⚠ 拆点取 **`LINK` 行首** —— 固件是"重置缓冲后从 `LINK ` 重新写", 故第 2 帧
-      以 `LINK` 开头、不含前面的换行。
+    ⚠ 拆点取 **`LINK` / `LINKS` 行首** —— 固件是重置缓冲后从这些行重新写。
     ⚠ 不含 `LINK` 的文本仍回**一帧** —— 空文本要走 `parse_kin_bench` 的
       "空回执 = 异常" 判据, 拆成零帧会让那条判据变成"收不到帧"。
     """
     if "LINK" not in text:
         return [text]
     head, _, tail = text.partition("LINK")
-    parts = [head, "LINK" + tail]
+    if "LINKS" in tail:
+        mid, _, links = tail.partition("LINKS")
+        parts = [head, "LINK" + mid, "LINKS" + links]
+    else:
+        parts = [head, "LINK" + tail]
     return parts[:1] if one_frame else parts
 
 
@@ -347,8 +352,8 @@ class FakeTransport:
         self._log_read_calls = 0
         #: KIN_BENCH 回文本 (可改写成空/畸形以测异常路径)
         self.kin_bench_text = KIN_BENCH_TEXT
-        #: 模拟**旧固件**: 只发第 1 帧 (耗时帧), 不发 LINK 诊断帧。
-        #: 用于钉住"收第 2 帧超时不是错误"这条兼容行为。
+        #: 模拟**旧固件**: 只发第 1 帧 (耗时帧), 不发 LINK/LINKS 诊断帧。
+        #: 用于钉住"收附加帧超时不是错误"这条兼容行为。
         self.kin_bench_one_frame = False
         #: 覆盖 GET_TCP 回读的位置/朝向 (模拟固件的 rpy 规范化 —— 含万向锁强制 yaw=0,
         #: 见 `kin_rot_to_rpy` `kin.c:360-385`, 锁分支在 `:380-384`)
@@ -797,11 +802,11 @@ class FakeTransport:
                 body = bytes([P.RSP_GRAVITY]) + struct.pack("<" + "f" * 7, *g)
                 self._push(P.pack_frame(P.RSP_GRAVITY, body))
         elif cmd == P.CMD_KIN_BENCH:                  # 0x49 -> RSP_KIN_BENCH(0x4A) 文本
-            # ⚠ **真机是连续两帧**, 不是一帧 (固件 `[H-9 fix 2026-09-13]`): 单帧载荷
-            #   上限 255B 而全文 ~306B, 原单帧会在 253B 处截断, 截断点恰好落在 LINK 行
-            #   的 `loop_k=` 之后 ⇒ 链路计数全丢。
-            #   桩从前把全文塞一帧, 于是"只收一帧"的 SDK **离线全绿、真机上丢掉全部
-            #   链路计数** —— 而丢得静默 (`link.get(k, 0)` 报 0), 与"没出错"分不开。
+            # ⚠ **真机是连续多帧** (1.14.4 起 3 帧), 不是一帧:
+            #   单帧载荷上限 255B 而全文 ~306B, 原单帧会在 LINK 行的 `loop_k=` 之后被截断
+            #   ⇒ 链路计数全丢; 1.14.4 又把逐轴 LINKS 拆成第 3 帧。
+            #   桩在 2 帧时代曾把全文塞一帧, 于是"只收一帧"的 SDK **离线全绿、真机上丢失
+            #   链路计数** —— 而且丢得静默 (`link.get(k, 0)` 报 0)。
             for part in _split_kin_bench(self.kin_bench_text,
                                          one_frame=self.kin_bench_one_frame):
                 self._push(P.pack_frame(P.RSP_KIN_BENCH, part.encode()))

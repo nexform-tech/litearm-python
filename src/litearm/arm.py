@@ -656,10 +656,11 @@ class _Ack:
         * **单发请求/应答式** (`get_joint_param` / `get_body` / `get_jm` / `get_gravity`):
           一次调用只到达一帧 ⇒ 第一次调用必然 `hz == 0.0`; 第二次起它等于
           **调用方自己的轮询频率** (请求/应答式帧的到达率就是请求率), 不是固件的什么周期。
-          ⚠ **`diag.kin_bench` 不在这一组**: 它的回执是**连续两帧** (耗时帧 + LINK 帧,
-          见 `diagnostics._KIN_BENCH_FRAMES`), 一次调用到达 2 帧 ⇒ 第一次调用 `hz` 就非 0,
-          且那个数**没有意义** (分子是被拆帧放大的, 分母还是调用间隔)。
-        * **被动连续流** (`RSP_STATUS`, 固件 100Hz): 两帧之后收敛到 ~100。
+          ⚠ **`diag.kin_bench` 不在这一组**: 它的回执是**连续多帧** (1.14.4 起 3 帧:
+          耗时帧 + LINK 帧 + LINKS 帧, 见 `diagnostics._KIN_BENCH_FRAMES`), 一次调用到达
+          3 帧 ⇒ 第一次调用 `hz` 就非 0, 且那个数**没有意义** (分子是被拆帧放大的, 分母还是调用间隔)。
+        * **被动连续流** (`RSP_STATUS`, 固件默认 100Hz, 1.14.3+ 可设 300Hz):
+          两帧之后收敛到实际帧率 (100 或 300)。
 
         `timestamp` 是本会话**最近一帧**的到达时刻 (样本只有 1 条时照样是它);
         本会话从没收到过该类帧时回 `(0.0, 0.0)` —— `0.0` 是哨兵 (`time.monotonic()`
@@ -792,6 +793,10 @@ class Arm:
         self.firmware: str = ""
         self.fw_version: Optional[tuple] = None
         self.n: int = 0
+        #: 固件当前状态帧频率 (100 默认; 1.14.3+ 可设 300 并持久化)。connect 时读回
+        #: `0x2C item34`, 本 SDK 改 item34 / reset_factory 时同步 —— 到位判据的
+        #: 帧间位移阈值以它为准 (`_arrive` / `cart._wait_settled`)。
+        self._status_hz: float = P.STATUS_HZ
         #: 台架电机对应的模型轴 (仅供非整臂 IK 种子映射; 整臂不受影响)。
         #: 默认镜像固件 joint_cfg.h 的 `LITEARM_BENCH_MODEL_AXIS`。
         self.bench_model_axis: Optional[int] = P.BENCH_MODEL_AXIS
@@ -1027,6 +1032,17 @@ class Arm:
             self.close()
             raise TransportError("连上但收不到状态帧")
         self.n = st.n
+        # 状态帧实际频率 (固件 1.14.3 起可设 100/300 并持久化; 老固件不支持 item34,
+        # 回 ERR 时保持默认 100)。只读探测, 失败不影响连接。
+        try:
+            hz = float(self.get_ff_scalar(34, 0, timeout=0.5).value)
+            if hz in (100.0, 300.0):
+                self._status_hz = hz
+        except (CommandRejectedError, MotionTimeoutError):
+            pass
+        except Exception:
+            self.close()
+            raise
         # 笛卡尔能力探测 —— **连接时一次**, 不是首次调用时才探: 后者会让第一条 `move_l`
         # 的语义变成"顺便探测", 且探测帧与 `_CartPending` 队列纠缠在一起。
         # ⚠ 探测本身**不抛**"固件不支持" (它只是返回 False); 能从上面逃出来的是**写失败**
@@ -1107,6 +1123,7 @@ class Arm:
         self.firmware = ""
         self.fw_version = None
         self.n = 0
+        self._status_hz = P.STATUS_HZ
         self._cart_supported = None
         self._cart_probe_silent = False
         # fork 守卫的落章与会话同寿 —— 清掉之后守卫放行, 但 `_a`/`_tr` 也在同一次
@@ -1710,7 +1727,8 @@ class Arm:
         """
         if not 0.005 <= period < 0.10:
             raise InvalidCommandError(
-                f"保活周期需 ∈[0.005, 0.10) —— 固件看门狗超时是 0.10s (给的是 {period})")
+                f"保活周期需 ∈[0.005, 0.10) —— 固件看门狗超时默认 0.10s "
+                f"(可用 0x28 item32 调整; 给的是 {period})")
         if not self._zg_active:      # 已激活 = 幂等 no-op: 根本不写 0x06, 无 coast 风险
             self._reject_if_cart_in_flight()
         with self._zg_lock:
@@ -1992,10 +2010,10 @@ class Arm:
         a = self._require()
         tgt = [float(v) for v in target]
         budget = self.move_timeout if timeout is None else float(timeout)
-        #: 静止阈的**位移**形式 = 速度阈 × 状态帧周期。状态帧 100 Hz
-        #: (`_protocol.STATUS_HZ`), 故 `dq_tol=0.10 rad/s` ⇒ `0.001 rad/帧`。
-        #: 仍由 `dq_tol` 驱动, 严格程度与旧写法 (直接比 `dq`) 等价。
-        dstep = self.dq_tol / P.STATUS_HZ
+        #: 静止阈的**位移**形式 = 速度阈 × 状态帧周期。频率取实测/已同步的
+        #: `_status_hz` (100 默认, 1.14.3+ 可 300), 故 `dq_tol=0.10 rad/s`
+        #: 在 100Hz 下 => `0.001 rad/帧`、300Hz 下 => `0.000333 rad/帧`。
+        dstep = self.dq_tol / self._status_hz
 
         def done(st: ST.RobotState, prev: Optional[Sequence[float]]) -> bool:
             """到位 **且** 两帧之间没有可观测的位移。"""
@@ -2084,6 +2102,11 @@ class Arm:
         这是**关节空间插值, 不是直线** —— 实测 30 mm 的目标, 末端横向摆出 17.6 mm、
         实际走了 51.7 mm(1.72×)。要末端走直线/圆弧/多路点见 :meth:`move_l` /
         :meth:`move_c` / :meth:`move_path` (规划在固件里, 返回 `CartPlan`)。
+
+        ⚠ **固件 1.14.x 的解跳变闸**: 后台 IK 解与当前关节反馈逐轴差
+        `> CART_MAX_IK_STEP (0.35 rad)` 时直接拒, 回 `ERR{0x02,0x03}`；
+        因此本方法只适合**近场点动**, 远距离目标请用 `move_l` / `move_path`
+        (逐路点小步推进)。
 
         ⚠ **本方法只收单个位姿** (固件那条命令的载荷就是一个目标位姿), 且**位姿序列
         不是 `move_path` 的等价物** —— 两者不是同一个东西:
@@ -2543,13 +2566,19 @@ class Arm:
                   f"set_ff_vec item{item}")
 
     def set_ff_scalar(self, item: int, sub: int, value: float) -> None:
-        """写 0x28 标量。sub 仅 item 5/6 有意义 (0..2); item 是否支持由固件判定。"""
+        """写 0x28 标量。sub 仅 item 5/6 有意义 (0..2); item 是否支持由固件判定。
+
+        item 34 (`status_rate_hz`, 100/300) 写成功后同步本会话的 `_status_hz`,
+        使到位判据的帧间位移阈值跟着更新。
+        """
         self._check_ff_item(item)
         if not 0 <= sub <= 2:
             raise InvalidCommandError("set_ff_scalar sub∈0..2")
         self._cmd(P.CMD_SET_FF_SCALAR,
                   bytes([item, sub]) + struct.pack("<f", float(value)),
                   f"set_ff_scalar{item}")
+        if item == 34 and sub == 0 and float(value) in (100.0, 300.0):
+            self._status_hz = float(value)
 
     # ---------- 参数读回 (0x2B/0x2C; 需固件 1.5.x readback) ----------
     def get_ff_vec(self, item: int, timeout: float = 1.0) -> "Msg[List[float]]":

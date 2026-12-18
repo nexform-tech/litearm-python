@@ -118,6 +118,35 @@ def test_all_firmware_err_text_pairs_render():
     assert not bad, f"{len(bad)} 条渲染为空"
 
 
+def test_firmware_err_text_pairs_are_not_reported_unregistered():
+    """ERR_TEXT 已登记的码，describe() 不许说"未登记"。
+
+    旧判据（``test_all_firmware_err_text_pairs_render``）只查"标题非空"，而
+    "未登记的错误码"本身非空 ⇒ 2026-12-15 真机使能被固件拒 0x08 时，工具顶栏
+    显示 `[10-08] ENABLE: 未登记的错误码`，测试却全绿。
+    """
+    bad = []
+    for (cmd, code) in E.ERR_TEXT:
+        for loc, word in (("zh-CN", "未登记"), ("en-US", "unregistered")):
+            t = E.describe(cmd, code, loc)
+            if word in t.title:
+                bad.append((cmd, code, loc, t.title))
+    assert not bad, bad
+
+
+def test_describe_enable_not_activated():
+    """使能被固件以 0x08 拒 = 这台臂未激活，不是"未知错误"。"""
+    t = E.describe(0x10, 0x08, "zh-CN")
+    assert t.code == "10-08"
+    assert "未激活" in t.title and "未登记" not in t.title
+    assert t.action
+
+    en = E.describe(0x10, 0x08, "en-US")
+    assert en.code == "10-08"
+    assert "not activated" in en.title
+    assert en.action
+
+
 def test_state_guards_have_their_own_codes():
     """零重力/笛卡尔在途不再折成通用的 E-05。"""
     from litearm.errors import (CartInFlightError, ZeroGActiveError,

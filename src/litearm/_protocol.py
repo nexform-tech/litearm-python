@@ -255,12 +255,12 @@ KIN_N = 7
 #: (仓库已无测试套件来守这条)。
 BENCH_MODEL_AXIS = 5
 
-#: 固件**状态帧频率** (Hz)。`RSP_STATUS` 是被动连续流, 固定 100 Hz (10 ms) ——
-#: 见 `arm._Ack._on_status` 的说明与状态帧布局文档。实测 `get_state().hz` = 99.99。
-#:
+#: 固件**默认状态帧频率** (Hz)。`RSP_STATUS` 是被动连续流，默认 100 Hz；
+#: 固件 >=1.14.3 可用 `0x28 item34 status_rate_hz` 切到 300 Hz（可持久化）。
+#: `Arm._status_hz` 在 connect 时读回实际值并在 `set_ff_scalar(34, ...)` /
+#: `reset_factory()` 后同步，这才是算每帧位移阈的真值；本常量只作默认/旧固件回退。
 #: ⚠ 用途: 把**速度阈**换算成**每帧位移阈**。`_arrive` 与 `cart._wait_settled` 的
-#: 静止判据现在都读"相邻两帧的位置差"而不是上报的 `dq` (理由见 `Arm._arrive`),
-#: 换算靠本常量。
+#: 静止判据现在都读"相邻两帧的位置差"而不是上报的 `dq` (理由见 `Arm._arrive`)。
 STATUS_HZ = 100.0
 
 
@@ -333,6 +333,7 @@ COMMAND_COVERAGE = {
     0x51: "Arm.get_fault_detail",      # [1.12.3] 故障详情按需查询
     0x0D: "Arm.params.set_joint_motion",   # [2026-12-01] RAM-only
     0x0E: "Arm.params.get_joint_motion",   # [2026-12-01] RAM-only
+    0x0C: "Arm.motor_zero",               # 电机零点标定 (1.14.0)
     0x01: "Arm.movej",
     0x07: "Arm.movej_sync",
     0x02: "Arm.move_p",

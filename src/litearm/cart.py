@@ -1085,10 +1085,10 @@ def _wait_settled(arm, label: str, seq0: Optional[int]):
     """
     budget = arm.move_timeout
     end = time.monotonic() + budget
-    #: 静止阈的**位移**形式 = 速度阈 × 状态帧周期 (见 `_protocol.STATUS_HZ`,
-    #: 固定 100 Hz)。与 `Arm._arrive` 同款 —— 旧写法里 `dq < dq_tol` 本就蕴含
-    #: 每帧位移 < 这个值, 故换过来严格程度不变。
-    dstep = arm.dq_tol / P.STATUS_HZ
+    #: 静止阈的**位移**形式 = 速度阈 × 状态帧周期。频率取 `Arm._status_hz`
+    #: (100 默认; 1.14.3+ 可设 300)。与 `Arm._arrive` 同款 —— 旧写法里
+    #: `dq < dq_tol` 本就蕴含每帧位移 < 这个值, 故换过来严格程度不变。
+    dstep = arm.dq_tol / getattr(arm, "_status_hz", P.STATUS_HZ)
     started_busy = False
     prev_q: Optional[List[float]] = None
     #: 判到位的那几帧的 q (`arrive_frames` 帧为窗, 静止判据一破就清空重来) ——
