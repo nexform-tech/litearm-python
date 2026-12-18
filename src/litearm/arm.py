@@ -39,6 +39,7 @@ from litearm.errors import (
     InvalidCommandError,
     ZeroGActiveError,
     LiteArmError,
+    MotionStalledError,
     MotionTimeoutError,
     MotorFaultError,
     NotConnectedError,
@@ -761,7 +762,9 @@ class Arm:
                  transport_factory: Optional[Any] = None,
                  min_firmware: tuple = MIN_FW, q_tol: float = 0.03,
                  dq_tol: float = 0.10, arrive_frames: int = 3,
-                 move_timeout: float = 15.0):
+                 move_timeout: float = 15.0,
+                 stall_grace: float = 0.30, stall_window: float = 0.50,
+                 stall_eps: float = 1e-4):
         self._port = port
         #: 传输工厂（缺省 `SerialTransport`）。给它是为了接假传输做离线运行
         #: (`litearm.testing.FakeTransport`) —— 不需要真硬件就能起一个完整会话。
@@ -790,6 +793,15 @@ class Arm:
         #:     "队列空"判据, 把 `LiteArmError` 从无关读路径里炸出来。
         #: 要改就 `reconnect()` (它按新值重建 `_CartPending`)。详见 `_CartPending.__init__`。
         self.move_timeout = move_timeout
+        #: 停滞判据 (issue #60)。起步后 `stall_grace` 秒内不判 (命令下发/固件起步
+        #: 的延迟); 之后若位置在 `stall_window` 秒内累计变化不超过 `stall_eps`,
+        #: 且仍未进入 `q_tol`, 说明臂已经停下/到不了 —— `_arrive` 立即抛
+        #: `MotionStalledError` 并释放 `_motion_serial`, 不再白等满 `move_timeout`。
+        #: ⚠ 判的是**窗口内累计位移**, 不是逐帧阈值: 低速运动 (如 1% 速度) 的每帧
+        #: 位移可能小于状态帧的位置量化, 但 0.5 s 的累计位移仍能区分"在动"与"停住"。
+        self.stall_grace = float(stall_grace)
+        self.stall_window = float(stall_window)
+        self.stall_eps = float(stall_eps)
         self.firmware: str = ""
         self.fw_version: Optional[tuple] = None
         self.n: int = 0
@@ -2028,8 +2040,23 @@ class Arm:
 
         n_ok = 0                              # 连续到位拍数（防到位瞬间误判/抖动）
         prev_q: Optional[Sequence[float]] = None
+        #: 停滞窗口的起点与参考位置 (issue #60)。`stall_since is None` 表示当前
+        #: 没有在等停滞判定; 参考位置在窗口开始时取, 之后比较的是**累计位移**。
+        stall_since: Optional[float] = None
+        stall_ref: Optional[Sequence[float]] = None
+        started = time.monotonic()
         seq0 = a.status_seq
-        end = time.monotonic() + budget
+        end = started + budget
+
+        def stalled_error(st: ST.RobotState) -> MotionStalledError:
+            """构造残差最大的轴 + 残差, 供调用方定位。"""
+            axis = max(range(len(tgt)), key=lambda i: abs(st.q[i] - tgt[i]))
+            residual = abs(st.q[axis] - tgt[axis])
+            return MotionStalledError(
+                f"运动中止: 臂已静止但未到目标 (J{axis + 1} 残差 "
+                f"{residual:.3f} rad > q_tol {self.q_tol})",
+                axis=axis, residual=residual, reason="stalled")
+
         with a._cond:
             while True:
                 if a._reader_error is not None:
@@ -2039,7 +2066,33 @@ class Arm:
                     seq0 = a.status_seq
                     if st.faulted:
                         raise MotorFaultError(f"未到位即故障: FAULT {st.fault_detail}")
-                    n_ok = n_ok + 1 if done(st, prev_q) else 0
+                    if not st.enabled and time.monotonic() - started >= 0.05:
+                        # 失能后臂不可能再继续到位；立即释放 `_motion_serial`。
+                        # 0.05 s 容差吸收 enable 之后迟到的旧状态帧。
+                        raise MotionStalledError(
+                            "运动中止: 使能已断开, 不可能继续到位",
+                            reason="disabled")
+                    ok = done(st, prev_q)
+                    n_ok = n_ok + 1 if ok else 0
+                    now = time.monotonic()
+                    if ok:
+                        stall_since = None
+                        stall_ref = None
+                    elif prev_q is not None and len(prev_q) == len(st.q):
+                        if stall_ref is None:
+                            # 起步后的 `stall_grace` 内不判: 命令刚下发时臂本来
+                            # 就还停在原地 (固件起步/保持交接的延迟)。
+                            if now - started >= self.stall_grace:
+                                stall_ref = st.q
+                                stall_since = now
+                        elif any(abs(st.q[i] - stall_ref[i]) > self.stall_eps
+                                 for i in range(len(st.q))):
+                            # 窗口内确实动过: 不是停滞, 重新起一个窗口。
+                            stall_ref = st.q
+                            stall_since = now
+                        elif (stall_since is not None
+                              and now - stall_since >= self.stall_window):
+                            raise stalled_error(st)
                     prev_q = st.q
                     if n_ok >= self.arrive_frames:
                         return st

@@ -81,6 +81,28 @@ class MotionTimeoutError(LiteArmError):
     err_id = "E-07"
 
 
+class MotionStalledError(MotionTimeoutError):
+    """运动已不可能到位: 臂已失能, 或已静止但残差仍在 ``q_tol`` 之外。
+
+    与 :class:`MotionTimeoutError` 的区别是**可不可能到**: 超时只说明预算内没等到,
+    臂可能还在慢速接近; 本错误说明臂已经停下/没有使能, 继续等只会白占
+    ``move_timeout`` 与 ``Arm._motion_serial``, 把下一条运动 (包括 ``stop_jog``)
+    挡在后面 (issue #60)。
+
+    ``axis`` / ``residual`` 是残差最大的轴 (0 基) 与残差 (rad); ``reason`` 是
+    ``"disabled"`` 或 ``"stalled"``, 供调用方区分两种收场。继承超时错误是有意的:
+    既有调用方按 ``MotionTimeoutError`` 处理的路径仍然成立。
+    """
+    err_id = "E-19"
+
+    def __init__(self, message: str, *, axis: int = 0, residual: float = 0.0,
+                 reason: str = "stalled"):
+        super().__init__(message)
+        self.axis = axis
+        self.residual = residual
+        self.reason = reason
+
+
 class IKError(LiteArmError):
     """IK 求解失败 / 目标不可达。"""
     err_id = "E-08"
@@ -848,6 +870,7 @@ LOCAL_TEXT = {
         "E-16": ("遥操切换进行中", "等待切换完成"),
         "E-17": ("零重力进行中，命令被拒", "先退出零重力（zero_g_stop）再操作"),
         "E-18": ("笛卡尔运动在途，命令被拒", "等当前运动结束或先停止"),
+        "E-19": ("运动已不可能到位", "检查是否失能，或停在限位/障碍处"),
     },
     "en-US": {
         "E-01": ("not connected", "connect the arm first"),
@@ -869,6 +892,8 @@ LOCAL_TEXT = {
         "E-17": ("rejected during zero-G session", "exit zero-G (zero_g_stop) first"),
         "E-18": ("rejected while cartesian motion is in flight",
                  "wait for it to end or stop it first"),
+        "E-19": ("motion can no longer reach the target",
+                 "check whether the arm is disabled or stalled at a limit/obstacle"),
     },
 }
 
