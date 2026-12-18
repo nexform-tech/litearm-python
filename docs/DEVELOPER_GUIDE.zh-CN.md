@@ -278,7 +278,7 @@ set_speed(percent)
 
 | 方法 | 注意 |
 | --- | --- |
-| `move_p` | 只收单个位姿，传序列抛 `InvalidCommandError`。到位判据是 TCP 容差。⚠ 固件 1.14.x 有**解跳变闸**：IK 解与当前关节差 >0.35 rad 直接拒（`ERR{0x02,0x03}`），只适合近场点动；远目标用 `move_l` / `move_path` |
+| `move_p` | 只收单个位姿，传序列抛 `InvalidCommandError`。到位判据是 TCP 容差。⚠ 固件 1.14.x 有**解跳变闸**：IK 解与当前关节差 >0.35 rad 直接拒；后台 IK 失败/被拒会先 ACK 再异步回 `ERR{0x02,code}`，SDK 会立刻抛 `CommandRejectedError`（旧固件不发该 ERR，才退化为超时）。只适合近场点动；远目标用 `move_l` / `move_path` |
 | `move_l` / `move_c` / `move_path` | 返回 `CartPlan`。`wait` **只决定要不要等臂"停稳"**：`wait=True`（默认）阻塞到停稳并填好 `settled` / `q_final` / `settle_err_rad`；`wait=False` 在固件的规划应答一到就返回——此时臂**还在动**，那三个字段是"**没等**"，不是"没到位"。**两种取值都会阻塞到那条应答**，`wait=False` 不是非阻塞调用 |
 | `move_c` | `start` 必须与调用时的实测 TCP 一致（容差 6 mm / 0.03 rad），写成 `arm.get_tcp().value`。超差是**本地**校验，抛 `InvalidCommandError` —— 上面那句 `CartesianPlanError` 只管固件自己的拒绝（err 1/2/3）。⚠ 共线判据（`err=2`）有**尺度门槛**：三点相距 20 mm 会被接受并规划出来，相距 100 mm 才拒 |
 | `poll_cart()` | 只读收集器的待认领队列，不碰链路。⚠ **它不是"取 `wait=False` 结果"的手段**——压根没有可取的结果：两种 `wait` 取值都在返回前把应答消费掉了，所以调用它只会拿到 `None`。它唯一的真实用途是取回**入口 ACK 超时**（`MotionTimeoutError`）那条命令的结局——那条路径刻意留下了没人认领的 token |

@@ -1,6 +1,8 @@
 """Firmware 1.14.4 sync: KIN_BENCH 3-frame reply, status rate tracking, error text."""
 from __future__ import annotations
 
+import time
+
 import litearm as pa
 from litearm import _protocol as P
 from litearm import errors as E
@@ -73,6 +75,33 @@ def test_describe_per_command_semantics():
     assert E.describe(0x0E, 0x02, "zh-CN").title.startswith("GET_JOINT_MOTION:")
     assert E.describe(0x51, 0x00, "zh-CN").title.startswith("GET_FAULT:")
     assert E.describe(0x51, 0x00, "zh-CN").action
+
+
+def test_move_p_consumes_late_err_and_rejects_promptly():
+    class LateErrFake(FakeTransport):
+        def write_frame(self, cmd, payload=b""):
+            if cmd == P.CMD_MOVE_P:
+                self.tx_log.append((cmd, payload))
+                self._push(P.pack_frame(P.RSP_ACK, bytes([cmd])))
+                # 后台 IK 失败/解跳变后的迟到应答；TCP 不变 (臂没动)
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x03])))
+                return
+            return super().write_frame(cmd, payload)
+
+    t = LateErrFake()
+    arm = pa.Arm(transport_factory=lambda _p: t, move_timeout=5.0).connect("fake")
+    try:
+        t0 = time.monotonic()
+        try:
+            arm.move_p([2.0, 0.0, 0.5, 0.0, 0.9, 1.5], speed=0.2)
+        except pa.CommandRejectedError as e:
+            assert e.cmd == P.CMD_MOVE_P and e.code == 0x03
+        else:
+            raise AssertionError("应抛 CommandRejectedError")
+        assert time.monotonic() - t0 < 1.0, "迟到 ERR 应立即消费，不该等满 move_timeout"
+        assert not arm._a._queues.get((P.RSP_ERR, P.CMD_MOVE_P))
+    finally:
+        arm.close()
 
 
 def test_every_error_code_covers_all_cmd_names_and_actions():

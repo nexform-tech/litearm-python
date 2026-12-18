@@ -2104,9 +2104,11 @@ class Arm:
         :meth:`move_c` / :meth:`move_path` (规划在固件里, 返回 `CartPlan`)。
 
         ⚠ **固件 1.14.x 的解跳变闸**: 后台 IK 解与当前关节反馈逐轴差
-        `> CART_MAX_IK_STEP (0.35 rad)` 时直接拒, 回 `ERR{0x02,0x03}`；
+        `> CART_MAX_IK_STEP (0.35 rad)` 时直接拒; 或者后台 IK 无解 —— 固件先回
+        `ACK`，随后异步补发 `ERR{0x02,code}`。本方法在等待期间消费这条迟到 ERR，
+        立刻抛 `CommandRejectedError` (`.cmd == 0x02`)；不会傻等到 `move_timeout`。
         因此本方法只适合**近场点动**, 远距离目标请用 `move_l` / `move_path`
-        (逐路点小步推进)。
+        (逐路点小步推进)。⚠ 更老固件不发这条迟到 ERR，仍退化为 `move_timeout` 超时。
 
         ⚠ **本方法只收单个位姿** (固件那条命令的载荷就是一个目标位姿), 且**位姿序列
         不是 `move_path` 的等价物** —— 两者不是同一个东西:
@@ -2139,7 +2141,17 @@ class Arm:
         self._write_cmd(P.CMD_MOVE_P, payload)
         a.expect(P.RSP_ACK, 1.0, "move_p", echo_cmd=P.CMD_MOVE_P)
         end = time.monotonic() + self.move_timeout
-        while time.monotonic() < end:
+        while True:
+            # 固件对 move_p 可能先 ACK、随后异步补发 ERR{0x02,code}
+            # (IK 无解 / 解跳变 / 登记后失能、进零重力或 drop_hold 锁存),
+            # 这里用既有 `_wait(..., 0.0)` 非阻塞探测并消费; 有值即刻抛,
+            # 不让它残留到超时或下一次调用。0.0 的 `_wait` 复用 `_Ack._cond`，
+            # 不新增锁。
+            got = a._wait(((P.RSP_ERR, P.CMD_MOVE_P),), 0.0)
+            if got is not None:
+                raise _err_from(got[1], "move_p 被固件拒绝: ")
+            if time.monotonic() >= end:
+                break
             # 先看状态: 故障即抛
             st = self.get_state(refresh=True, timeout=0.1).value
             if st is not None and st.faulted:
