@@ -1555,9 +1555,9 @@ class Arm:
         ⚠ **"等一拍(约 10 ms)再读"不够** —— 实测最长 48.5 ms, 照那个做仍会误判。
 
         ⚠ **只有固件明说"可重试"的码才重试** —— 判据是白名单
-        :data:`litearm.errors.ENABLE_RETRYABLE_CODES` (= `{0x03}`), 不是
-        "除锁存外都重试"。固件对 `0x10` 的返回码是**并列**的四个, 其中三个都明确
-        "重发无用" (`litearm.errors.ENABLE_RETRYABLE_CODES`
+        :data:`litearm.errors.ENABLE_RETRYABLE_CODES` (= `{0x03, 0x0A}`), 不是
+        "除锁存外都重试"。固件对 `0x10` 的返回码是**并列**的, 其中 `0x06/0x07/0x08/0x09`
+        都明确"重发无用" (`litearm.errors.ENABLE_RETRYABLE_CODES`
         的表列了原注释与出处):
 
         ⚠ **`ENABLE_RETRYABLE_CODES` / `ERR_TEXT` / `err_reason` 都【不在】包级公开面**
@@ -1574,8 +1574,10 @@ class Arm:
         | code | 含义 | 处置 |
         |---|---|---|
         | `0x03` | 反馈未齐 / CMODE 首写 ("重发即可") | **重试** (真机首使能必走这条) |
+        | `0x0A` | Enable 前 RID 回读窗口耗尽仍未确认 ("可重试") | **重试** (重新校验) |
         | `0x06` | 锁存, 须先 `reset()` (EMERGENCY / `joint_fault`) | **立刻抛** |
         | `0x07` | CMODE 补写预算耗尽 ("重发无用, 须现场排查") | **立刻抛** |
+        | `0x09` | 电机 RID 与 active motor caps 不一致 ("不可重试") | **立刻抛** |
         | `0x00` | 固件没有这条命令 | **立刻抛** (`UnsupportedByFirmwareError`) |
 
         为什么值得区分: 每次重试之间 `sleep(0.3)`, 但 `sleep` 只在**重试分支**里执行
