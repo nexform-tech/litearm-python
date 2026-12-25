@@ -28,8 +28,9 @@ control and S-curves; the optional SDK model computes local FK/IK/Jacobians and 
 | --- | --- |
 | Python | 3.9 or later |
 | Default dependency | `pyserial >= 3.4` (`robotics` extras are optional) |
-| Firmware | `Litearm1.5.0` or later |
+| Firmware | `Litearm1.5.0` or later (dual-CDC layout from `1.17.0` — see [Compatibility](#compatibility)) |
 | Connection | USB CDC serial, VID:PID `1d50:606f` |
+| SDK / auto-discovery | `litearm-python >= 1.8.0` (selects the arm CDC interface 1 on firmware `1.17.0`+) |
 
 From PyPI:
 
@@ -109,6 +110,40 @@ That rule belongs to no package — it was dropped in when the machine was set u
 means **any local user on this machine can drive the arm**. That is deliberate, not an
 oversight.
 
+## Compatibility
+
+### Firmware `1.17.0` and host packages
+
+Firmware `1.17.0` added a second USB CDC function under the same `1d50:606f` VID:PID:
+
+| Firmware | USB CDC layout | `litearm-python` behavior |
+| --- | --- | --- |
+| `Litearm1.5.0` – `1.16.x` | one arm CDC (interface 1/2, `...&MI_01`) | auto-discovery works as before (interface 1, or the single-candidate legacy fallback) |
+| `Litearm1.17.0`+ | arm CDC interface 1 (`...&MI_01`) **and** gripper/slcan CDC interface 3 (`...&MI_03`) | `litearm-python >= 1.8.0` selects interface 1 only and returns `None` when the choice is ambiguous |
+
+- **Old SDK on firmware `1.17.0+`**: `litearm-python <= 1.7.x` selects the first `1d50:606f`
+  port it enumerates, which may be the **gripper interface 3**. Upgrade to
+  `litearm-python >= 1.8.0`, or pass the arm port explicitly (`port=` / `--port`). On Windows
+  the unbound vendor interface (interface 0) may appear as an unknown device; that is expected.
+- **New SDK on old firmware**: `litearm-python 1.8.0` supports firmware `>= 1.5.0`. A
+  single-CDC board is selected by interface 1 (or the single-candidate unknown fallback), so
+  behavior is unchanged.
+- **Other host packages** that enumerate `1d50:606f` themselves need a synchronized release to
+  pick the arm port safely on firmware `1.17.0`: `litearm-cpp`, `litearm-studio`,
+  `litearm-ros2`, `litearm-teleop-isomorphic`, `pylitearm_stm32`, and
+  `litearm-tool-stm32-slcan` (aligned with `litearm-python >= 1.8.0`). The gripper slcan
+  channel requires `litegrip-python[serial] >= 1.4.0`. Until a package is updated, keep it on
+  firmware below `1.17.0` or pass the arm port explicitly.
+
+### Release notes — 1.8.0
+
+- `find_cdc_port()` selects the arm CDC **interface 1** (`bInterfaceNumber` 1 / `MI_01`) and
+  refuses to guess when several candidates are ambiguous; `usb_interface_number(port)` is
+  exported as a public helper (see [Port discovery](#port-discovery)).
+- `Arm.connect(port=...)` remembers an explicit port across `close()` / `reconnect()`; an
+  auto-discovered session (`port=None`) re-discovers on reconnect.
+- `litearm.arm.find_cdc_port` remains importable for backwards compatibility.
+
 ## Quick start
 
 ```python
@@ -164,11 +199,13 @@ the SDK auto-discovers it (VID:PID `1d50:606f`). The SDK **reads no environment 
 Auto-discovery selects **only the arm's CDC interface**: `bInterfaceNumber` 1 (Windows hardware
 ID `...&MI_01`). Dual-entry firmware exposes two `1d50:606f` CDC ports — the arm on interface 1
 and the gripper/slcan port on interface 3 (`...&MI_03`) — so two `ttyACM*` / `COM*` nodes
-appear, but only the arm port is picked automatically; the interface-3 port is never
-auto-connected. Discovery never guesses: if several candidates remain and it cannot isolate a
-single interface-1 port (multiple boards plugged in, or port interfaces that cannot be
-determined), `find_cdc_port()` returns `None` and `connect()` raises — pass `port` explicitly
-in that case. Single-CDC firmware behaves exactly as before.
+appear, and when interfaces can be determined only the arm port is auto-connected; the
+interface-3 port is never selected. Discovery never guesses: if several candidates remain and
+it cannot isolate a single interface-1 port (multiple boards plugged in, or port interfaces
+that cannot be determined), `find_cdc_port()` returns `None` and `connect()` raises — pass
+`port` explicitly in that case. The only exception is the legacy fallback for a **single**
+candidate whose interface cannot be determined (old single-CDC firmware). Single-CDC firmware
+behaves exactly as before. See [Port discovery](#port-discovery) for the exact API contract.
 
 Every `arm` below refers to that connected session object; the snippets show only the steps
 that section is about.
@@ -224,6 +261,45 @@ behaves identically. What does differ:
 
 `connect()` picks the carrier in this order: an injected `transport_factory`, then a
 TCP-looking target, then `SerialTransport`.
+
+#### Port discovery
+
+```python
+import litearm as pa
+
+pa.find_cdc_port()                       # arm CDC port path, or None
+pa.usb_interface_number("/dev/ttyACM0")  # bInterfaceNumber (int) or None
+pa.usb_interface_number(port_info)       # ListPortInfo-like: .device / .location / .hwid
+```
+
+`find_cdc_port() -> Optional[str]` enumerates `serial.tools.list_ports.comports()`, keeps only
+`1d50:606f` candidates with a non-empty `.device`, and returns the path only when exactly one
+candidate is on USB interface 1. It returns `None` when:
+
+- no board is found (`no_board`);
+- only the gripper interface 3 is found;
+- several candidates are ambiguous (multiple interface-1 ports, several unknown interfaces, or
+  a mix of known and unknown); an interface-probe exception is treated as ambiguous;
+- pyserial is missing or `comports()` fails / returns an unusable result (`no_pyserial`).
+
+Legacy fallback: a **single** candidate whose interface number cannot be determined is
+returned as-is (old single-CDC firmware / restricted platforms). With several candidates an
+unknown interface is ambiguous; discovery never guesses between boards.
+
+`usb_interface_number(port, *, windows_map=None) -> Optional[int]` is a **generic** helper: it
+does not check VID/PID, so filter `1d50:606f` yourself (as `find_cdc_port()` does). `port` may
+be a device string or a `ListPortInfo`-like object (`.device`, `.location`, `.hwid`).
+Platform behavior and priority:
+
+| Platform | Order |
+| --- | --- |
+| Linux | resolve symlinks (`realpath`, so `/dev/serial/by-id/...` and udev aliases work), then read `/sys/class/tty/<tty>/device/bInterfaceNumber` (hex). Unreadable / invalid paths → `None` |
+| Windows | registry `HKLM\SYSTEM\CurrentControlSet\Enum\USB\VID_1d50&PID_606f&MI_xx\*\Device Parameters\PortName` → `COMx` match (case-insensitive, `COM5` or `\\.\COM5`); a COM mapped to conflicting interface numbers by stale/ghost instances is dropped; then pyserial `.location` `:x.<N>` (decimal, 0–255); then delimiter-guarded `MI_xx` (hex) in `.hwid` |
+| Other | `None` |
+
+`windows_map` is an optional `{COM: interface}` map to reuse one registry read across
+candidates; `find_cdc_port()` reads the Windows registry once per call. Bad port objects
+(attribute access raising) are skipped / reported as undetectable instead of escaping.
 
 ### Joint motion
 
@@ -603,15 +679,25 @@ python3 examples/01_hello.py
 
 ## Development
 
-This repository does not ship a test suite. Verify a change with a minimal smoke check:
+The repository ships an offline test suite under `tests/` (CI runs `python -m pytest -q`).
+After installing the package, run:
 
 ```bash
-pip install -e .
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+Cross-repo tests (`tests/test_smoke.py::FirmwareItemSetTest` and
+`tests/test_firmware_model_consistency.py`) run when `LITEARM_FW_DIR` points at a firmware
+checkout or a sibling `litearm-stm32` tree is present, and are skipped otherwise. Minimal smoke
+check and package build:
+
+```bash
 python3 -c "import litearm; print(litearm.__version__)"
 python3 -m build                     # after pip install build
 ```
 
-`litearm.testing.FakeTransport` is still shipped. To write your own offline tests, replace
+`litearm.testing.FakeTransport` is shipped. To write your own offline tests, replace
 `SerialTransport` with it; no hardware is needed.
 
 On Windows use `env.ps1` / `env.cmd` and `run_example.ps1` / `run_example.cmd`.

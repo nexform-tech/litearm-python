@@ -83,7 +83,7 @@ __del__()                            # 回收兜底
 
 | 参数 | 默认 | 含义 |
 | --- | --- | --- |
-| `port` | `None` | 串口路径。`None` 表示自动发现臂的 CDC 接口（`bInterfaceNumber` 1 / `...&MI_01`），绝不选夹爪口（interface 3 / `...&MI_03`）。SDK **不读环境变量**；`LITEARM_PORT` 只被 `examples/_common.py` 使用 |
+| `port` | `None` | 串口路径。`None` 表示自动发现臂的 CDC 接口（`bInterfaceNumber` 1 / `...&MI_01`），接口号可判定时绝不选夹爪口（interface 3 / `...&MI_03`）；单个候选且接口号未知时沿用旧兜底。显式 `port` 会被记住并用于 `reconnect()`。SDK **不读环境变量**；`LITEARM_PORT` 只被 `examples/_common.py` 使用 |
 | `transport_factory` | `None` | 注入传输层（测试用），需同时传占位 `port` |
 | `min_firmware` | `(1, 5, 0)` | 版本门下限 |
 | `q_tol` | `0.03` | 到位判据：关节角容差（rad） |
@@ -94,7 +94,49 @@ __del__()                            # 回收兜底
 自动发现**不猜**。双入口固件会在同一 VID:PID 下暴露两个 CDC 串口——臂口 interface 1、
 夹爪/slcan 口 interface 3——只自动选臂口。候选多于一个且无法唯一定位到 interface 1 口
 （同机多块板，或接口号探测不到）时，`find_cdc_port()` 返回 `None`、`connect()` 抛异常——
-此时请显式传 `port`。只有单 CDC 的旧固件行为与以前一致。
+此时请显式传 `port`。**单个**候选且接口号探测不到时沿用旧兜底，原样返回它（兼容只有单 CDC
+的旧固件）。只有单 CDC 的旧固件行为与以前一致。
+显式传入的 `connect(port)` 目标会被记住，之后的 `reconnect()` / close+`connect()` 复用同一
+目标；自动发现的会话（`port=None`）重连时重新发现。
+
+### 端口发现 API
+
+```python
+find_cdc_port() -> Optional[str]
+usb_interface_number(port, *, windows_map=None) -> Optional[int]
+```
+
+两者都从包顶层导出（`litearm.find_cdc_port`、`litearm.usb_interface_number`）；
+`litearm.arm.find_cdc_port` 仍可导入，保持向后兼容。
+
+`find_cdc_port()` 只保留带有效 `.device` 的 `1d50:606f` 候选，返回唯一的 interface 1 端口。
+以下情况返回 `None`：没有板子；只有夹爪 interface 3；多个候选无法区分（多块 interface 1
+板、多个接口未知、已知/未知混杂，或探测异常）；pyserial 缺失 / `comports()` 失败或枚举
+结果不可用。恰好一个候选且接口号未知时原样返回（旧兜底）。属性访问异常的坏端口对象会被
+跳过而不会抛出。
+
+`usb_interface_number(port, *, windows_map=None)` 接受设备字符串或 `ListPortInfo` 样对象
+（`.device`、`.location`、`.hwid`）。它是**通用** helper，**不**校验 VID/PID；只关心本仓库
+板子时请自行按 `1d50:606f` 过滤。平台优先级：
+
+| 平台 | 顺序 |
+| --- | --- |
+| Linux | 先对设备路径 `realpath`（`/dev/serial/by-id/...` 与 udev 别名可用），再读 `/sys/class/tty/<tty>/device/bInterfaceNumber`（十六进制）；不可读/非法 → `None` |
+| Windows | 注册表 `Enum\USB\VID_1d50&PID_606f&MI_xx\*\Device Parameters\PortName` → 按 COM 匹配（大小写不敏感，`COM5` / `\\.\COM5`）；同一 COM 出现冲突接口号（陈旧/幽灵实例）时丢弃该 COM；再解析 `.location` 的 `:x.<N>`（十进制，0–255）；最后用 `.hwid` 里带分隔符的 `MI_xx`（十六进制）兜底 |
+| 其它 | `None` |
+
+`windows_map` 可注入已读好的 `{COM: interface}` 映射，供批量调用避免重复读注册表；
+`find_cdc_port()` 每次调用只读一次。
+
+### 与固件 1.17.0+ 的兼容性
+
+固件 `1.17.0` 在 interface 1（`MI_01`）提供臂 CDC、interface 3（`MI_03`）提供夹爪/slcan
+CDC。SDK `1.8.0+` 能安全选择 interface 1；旧 SDK（`<= 1.7.x`）取第一个 `1d50:606f` 端口，
+在 `1.17.0+` 上可能选到夹爪口——请升级或显式传 `port`。`1.8.0` 仍兼容 `Litearm1.5.0` 及以上
+固件（单 CDC 旧固件行为不变）。自行枚举 `1d50:606f` 的其它主机包——`litearm-cpp`、
+`litearm-studio`、`litearm-ros2`、`litearm-teleop-isomorphic`、`pylitearm_stm32`、
+`litearm-tool-stm32-slcan`——需要同步发布支持接口号的版本；夹爪 slcan 需要
+`litegrip-python[serial] >= 1.4.0`。
 
 ### 会话方法
 
@@ -900,7 +942,8 @@ src/litearm/
 ```
 
 固件里每条已实现的下行命令都有对应入口，契约落在 `_protocol.COMMAND_COVERAGE`。
-本仓库不再随包提供协议漂移校验测试。
+跨仓漂移校验在 `tests/test_smoke.py::FirmwareItemSetTest`（需 `LITEARM_FW_DIR`）与
+`tests/test_firmware_model_consistency.py`。
 
 ---
 
@@ -927,8 +970,18 @@ litearm-python movej -0.1 0 0 0 0 0 0 --speed 0.3
 
 ## 10. 测试
 
-仓库当前不包含测试套件。要写自己的离线测试，用随包发布的 `litearm.testing.FakeTransport`
-替换 `SerialTransport`：
+仓库随包提供离线测试套件（`tests/`），CI 执行 `python -m pytest -q`。
+
+```bash
+pip install -e . pytest numpy
+python -m pytest -q
+```
+
+跨仓对拍用例（`tests/test_smoke.py::FirmwareItemSetTest` 与
+`tests/test_firmware_model_consistency.py`）需 `LITEARM_FW_DIR` 指向固件源码或同级存在
+`litearm-stm32` 仓，否则自动 skip。
+
+要写自己的离线测试，用随包发布的 `litearm.testing.FakeTransport` 替换 `SerialTransport`：
 
 ```python
 import litearm.arm as arm_mod

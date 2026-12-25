@@ -40,14 +40,16 @@
 | 原因 | 怎么确认 |
 | --- | --- |
 | 没找到设备——没插好、驱动没装、不是 `1d50:606f` | `lsusb` 看有没有；单独调一次 `litearm.find_cdc_port()` 看返回什么 |
-| 同机插了多块 `1d50:606f` 板（或接口号探测不到）——自动发现无法唯一定位单个臂口，不会乱猜 | 单块双入口板可正常选中：臂口是 interface 1（`...&MI_01`），夹爪/slcan 口是 interface 3（`...&MI_03`）。单独调一次 `litearm.find_cdc_port()`：只有在无法唯一定位单个 interface 1 口时（例如同机多块板）才返回 `None` |
+| `find_cdc_port()` 返回 `None`——没有 `1d50:606f` 板；只有夹爪 interface 3 口；同机多块板/候选无法区分；或 pyserial 缺失/枚举失败 | 单块双入口板可正常选中：臂口是 interface 1（`...&MI_01`），夹爪/slcan 口是 interface 3（`...&MI_03`）。单独调一次 `litearm.find_cdc_port()`，并看 `Arm.connect()` 的失败原因（区分 `no_board` / `ambiguous` / 枚举失败）。候选多于一个时接口号探测不到按歧义处理（返回 `None`）；**单个**候选且接口号探测不到时沿用旧兜底，原样返回它。一个都看不到时检查 `lsusb`、驱动以及 `pyserial` 是否装好 |
 | 端口被占用——另一个进程或会话还开着 | Linux 用 `fuser /dev/ttyACM0`；Windows 的端口独占由系统强制，抢不到就是打不开 |
 | 固件太旧（低于 1.5.0）或命名不符约定 | 直接看 `FirmwareMismatchError` 的文案，它会把读到的版本串原样带出来 |
 
 **怎么办**：`FirmwareMismatchError` 就升级固件到 `Litearm1.5.0` 及以上。端口被占就关掉占用方。
-双入口固件会在同一 VID:PID 下出现两个 `ttyACM*`（`COM*`）节点；自动发现只连臂口
-（interface 1 / `MI_01`），绝不会选夹爪口（interface 3 / `MI_03`）。如果 `find_cdc_port()`
-因为分不清候选而返回 `None`，请显式传臂口（`port=...`）。只有单 CDC 的旧固件行为不变。
+双入口固件会在同一 VID:PID 下出现两个 `ttyACM*`（`COM*`）节点；接口号可判定时自动发现只连
+臂口（interface 1 / `MI_01`），绝不会选夹爪口（interface 3 / `MI_03`）。唯一例外是上面的旧
+兜底（单个候选、接口号探测不到，为只有单 CDC 的旧固件保留）。`find_cdc_port()` 在没有板子、
+只有 interface 3 口、多板/候选歧义、或 pyserial 缺失/枚举失败时返回 `None`。自动发现返回
+`None` 时请显式传臂口（`port=...`）。只有单 CDC 的旧固件行为不变。
 
 设备**重新枚举**（拔插、`enter_dfu()` 之后、真断电重启）会让 `/dev/ttyACM*` **换号**。
 被 `LITEARM_PORT` 锁死的脚本这时会指向一个不存在的端口——这是"刚才还好好的"最常见的原因。

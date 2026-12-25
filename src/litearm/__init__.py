@@ -100,7 +100,7 @@ from litearm.state import FaultDetail, JointState, RobotState
 from litearm.tool import TcpOffset
 from litearm.transport import find_cdc_port, usb_interface_number
 
-__version__ = "2.5.0"
+__version__ = "1.8.0"
 
 __all__ = [
     "Arm", "Msg", "LicenseInfo", "RobotState", "FaultDetail", "JointState",

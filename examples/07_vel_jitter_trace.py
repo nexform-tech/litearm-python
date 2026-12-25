@@ -378,7 +378,9 @@ def do_run(arm, q_goal, speed, tag, outdir, meta_common, capture_s=7.0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--port", default=None, help="串口 (默认自动找 1d50:606f)")
+    ap.add_argument("--port", default=None,
+                    help="串口, 或 TCP 目标 tcp://host:port (默认自动找 1d50:606f 臂口 "
+                         "interface 1; 同机多块板或接口无法区分时请显式指定)")
     ap.add_argument("--go", action="store_true", help="真正运动 (默认只读打印计划)")
     ap.add_argument("--dist", type=float, default=0.100, help="水平位移 (m), 默认 0.1")
     ap.add_argument("--dur", type=float, default=5.0, help="整段运动目标时长 (s)")

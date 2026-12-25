@@ -43,16 +43,19 @@ only then suspect the cabling.
 | Cause | How to confirm |
 | --- | --- |
 | No device found — not plugged in, no driver, not `1d50:606f` | Check `lsusb`; call `litearm.find_cdc_port()` on its own and see what it returns |
-| More than one `1d50:606f` board (or port interfaces undetectable) — auto-discovery cannot isolate a single arm port and will not guess | A single dual-entry board is fine: the arm port is interface 1 (`...&MI_01`) and the gripper/slcan port interface 3 (`...&MI_03`). Run `litearm.find_cdc_port()` on its own: it returns `None` only when it cannot isolate a single interface-1 port (e.g. several boards plugged in) |
+| `find_cdc_port()` returned `None` — no `1d50:606f` board; only the gripper interface-3 port; several boards / ambiguous candidates; or pyserial missing / enumeration failed | A single dual-entry board is fine: arm port interface 1 (`...&MI_01`), gripper/slcan port interface 3 (`...&MI_03`). Run `litearm.find_cdc_port()` on its own: compare the failure reason (`Arm.connect()` distinguishes `no_board` / `ambiguous` / enumeration failure). With several candidates, an undetectable interface is ambiguous (returns `None`); a **single** candidate whose interface cannot be determined keeps the legacy fallback and is returned. Check `lsusb`, the driver, and that `pyserial` is installed if nothing is listed at all |
 | Port already held — another process or session is still open | On Linux, `fuser /dev/ttyACM0`; on Windows, port exclusivity is enforced by the OS, so if you cannot grab it you cannot open it |
 | Firmware too old (below 1.5.0) or non-conforming name | Read the `FirmwareMismatchError` message — it quotes the version string it actually saw |
 
 **What to do**: for `FirmwareMismatchError`, flash `Litearm1.5.0` or later. For a busy
 port, shut down whatever is holding it. On dual-entry firmware two `ttyACM*` (`COM*`) nodes
-appear under the same VID:PID; auto-discovery connects only the arm interface (1 / `MI_01`),
-never the gripper interface (3 / `MI_03`). If discovery returns `None` because it cannot tell
-the candidates apart, pass the arm port explicitly (`port=...`). Single-CDC firmware behaves as
-before.
+appear under the same VID:PID; auto-discovery connects only the arm interface (1 / `MI_01`)
+when interfaces can be determined — the gripper interface (3 / `MI_03`) is never selected.
+The only exception is the legacy fallback above (single candidate, interface undeterminable),
+kept for old single-CDC firmware. `find_cdc_port()` returns `None` when no board is present,
+only an interface-3 port is found, several boards / candidates are ambiguous, or pyserial is
+missing / enumeration fails. If discovery returns `None`, pass the arm port explicitly
+(`port=...`). Single-CDC firmware behaves as before.
 
 Device **re-enumeration** (unplug/replug, after `enter_dfu()`, a real power cycle) makes
 `/dev/ttyACM*` **change number**. A script pinned to `LITEARM_PORT` now points at a port

@@ -9,7 +9,54 @@ import pytest
 import litearm
 from litearm import usb_interface_number
 from litearm import transport as tr
-from litearm.transport import _iface_from_location, _iface_from_sysfs, _windows_port_interfaces
+from litearm.transport import (
+    _iface_from_hwid,
+    _iface_from_location,
+    _iface_from_sysfs,
+    _windows_port_interfaces,
+)
+
+
+class _FakeKey:
+    def __init__(self, data):
+        self.data = data
+
+
+class _FakeWinreg(ModuleType):
+    HKEY_LOCAL_MACHINE = object()
+
+    def __init__(self, tree):
+        super().__init__("winreg")
+        self.tree = tree
+
+    def OpenKey(self, key, sub):
+        data = self.tree if key is self.HKEY_LOCAL_MACHINE else key.data
+        try:
+            for part in sub.split("\\"):
+                data = data[part]
+        except KeyError as exc:
+            raise FileNotFoundError(sub) from exc
+        return _FakeKey(data)
+
+    def EnumKey(self, key, i):
+        names = list(key.data.keys())
+        if i >= len(names):
+            raise OSError("no more values")
+        return names[i]
+
+    def QueryValueEx(self, key, name):
+        if name not in key.data:
+            raise FileNotFoundError(name)
+        return key.data[name], 1
+
+    def CloseKey(self, key):
+        pass
+
+
+def _install_fake_winreg(monkeypatch, usb_tree):
+    monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg({
+        "SYSTEM": {"CurrentControlSet": {"Enum": {"USB": usb_tree}}},
+    }))
 
 
 def _make_sysfs_tty(root, tty_name, content):
@@ -60,17 +107,65 @@ class TestSysfs:
         (tty_dir / "device").symlink_to(iface_dir, target_is_directory=True)
         assert _iface_from_sysfs("/dev/ttyACM0", root=str(tmp_path)) == 3
 
+    def test_resolves_symlink_alias(self, tmp_path):
+        # /dev/serial/by-id/... and udev aliases are symlinks to the real tty node.
+        _make_sysfs_tty(tmp_path, "ttyACM0", b"01\n")
+        dev = tmp_path / "dev"
+        dev.mkdir()
+        alias = dev / "litearm-arm"
+        alias.symlink_to(dev / "ttyACM0")
+        assert _iface_from_sysfs(str(alias), root=str(tmp_path)) == 1
+
+    def test_bad_paths_return_none(self, tmp_path, monkeypatch):
+        assert _iface_from_sysfs("/dev/ttyACM0\x00", root=str(tmp_path)) is None
+        assert _iface_from_sysfs("..", root=str(tmp_path)) is None
+        assert _iface_from_sysfs("/dev/../../etc/passwd", root=str(tmp_path)) is None
+
+        def bad_realpath(_path):
+            raise OSError("realpath failed")
+        monkeypatch.setattr(tr.os.path, "realpath", bad_realpath)
+        assert _iface_from_sysfs("/dev/ttyACM0", root=str(tmp_path)) is None
+
+    def test_realpath_value_error_returns_none(self, tmp_path, monkeypatch):
+        def bad_realpath(_path):
+            raise ValueError("embedded null byte")
+        monkeypatch.setattr(tr.os.path, "realpath", bad_realpath)
+        assert _iface_from_sysfs("/dev/ttyACM0", root=str(tmp_path)) is None
+
 
 class TestLocation:
     @pytest.mark.parametrize("loc, expected", [
         ("1-4:x.1", 1),
         ("1-4:x.3", 3),
+        ("1-4:x.0", 0),
+        ("1-4:x.255", 255),
         # pyserial parses int(MI_xx) base-10 (MI_10 -> 10); for MI_01/MI_03
         # (1/3) that matches the interface number on current hardware.
         ("0-1.2:x.10", 10),
     ])
     def test_valid(self, loc, expected):
         assert _iface_from_location(loc) == expected
+
+    @pytest.mark.parametrize("loc", ["1-4:x.256", "1-4:x.999999999999999999999"])
+    def test_out_of_range_returns_none(self, loc):
+        assert _iface_from_location(loc) is None
+
+
+class TestHwid:
+    @pytest.mark.parametrize("hwid, expected", [
+        (r"USB\VID_1D50&PID_606F&MI_01", 1),
+        (r"USB\VID_1D50&PID_606F&MI_03\5&abc&0&3", 3),
+        (r"USB\VID_1d50&PID_606f&mi_01", 1),
+        ("MI_03 something", 3),
+        ("USB\\VID_1D50&PID_606F&MI_01XYZ", None),
+        ("SER=XMI_01", None),
+        ("SER=MI_01X", None),
+        ("", None),
+        (None, None),
+        (123, None),
+    ])
+    def test_parse(self, hwid, expected):
+        assert _iface_from_hwid(hwid) == expected
 
     @pytest.mark.parametrize("loc", [
         None, "", "garbage", "1-4", "1-4:x.", "1-4:x.abc", "1-4:x.300",
@@ -128,7 +223,7 @@ class TestWindows:
         assert usb_interface_number(SimpleNamespace(device="COM6", location=None)) is None
 
     def test_registry_reader_traverses_interface_keys(self, win, monkeypatch):
-        usb_tree = {
+        _install_fake_winreg(monkeypatch, {
             "VID_1D50&PID_606F&MI_01": {
                 "5&abc&0&1": {"Device Parameters": {"PortName": "COM5"}},
             },
@@ -139,43 +234,68 @@ class TestWindows:
             "VID_1234&PID_5678&MI_01": {
                 "5&other&0&1": {"Device Parameters": {"PortName": "COM9"}},
             },
-        }
-
-        class _Key:
-            def __init__(self, data):
-                self.data = data
-
-        class _FakeWinreg(ModuleType):
-            HKEY_LOCAL_MACHINE = object()
-
-            def __init__(self, tree):
-                super().__init__("winreg")
-                self.tree = tree
-
-            def OpenKey(self, key, sub):
-                data = self.tree if key is self.HKEY_LOCAL_MACHINE else key.data
-                for part in sub.split("\\"):
-                    data = data[part]
-                return _Key(data)
-
-            def EnumKey(self, key, i):
-                names = list(key.data.keys())
-                if i >= len(names):
-                    raise OSError("no more values")
-                return names[i]
-
-            def QueryValueEx(self, key, name):
-                if name not in key.data:
-                    raise FileNotFoundError(name)
-                return key.data[name], 1
-
-            def CloseKey(self, key):
-                pass
-
-        monkeypatch.setitem(sys.modules, "winreg", _FakeWinreg({
-            "SYSTEM": {"CurrentControlSet": {"Enum": {"USB": usb_tree}}},
-        }))
+        })
         assert _windows_port_interfaces() == {"COM5": 1, "COM6": 3}
+
+    @pytest.mark.parametrize("mi_order", [
+        ("MI_01", "MI_03"),
+        ("MI_03", "MI_01"),
+    ])
+    def test_registry_conflicting_com_is_dropped(self, win, monkeypatch, mi_order):
+        entries = {
+            "MI_01": {
+                "5&abc&0&1": {"Device Parameters": {"PortName": "COM5"}},
+                "5&keep&0&1": {"Device Parameters": {"PortName": "COM6"}},
+            },
+            "MI_03": {
+                "5&ghost&0&3": {"Device Parameters": {"PortName": "COM5"}},
+            },
+        }
+        usb_tree = {f"VID_1D50&PID_606F&{tag}": entries[tag] for tag in mi_order}
+        _install_fake_winreg(monkeypatch, usb_tree)
+        assert _windows_port_interfaces() == {"COM6": 1}
+
+    def test_conflicting_com_falls_back_to_location(self, win, monkeypatch):
+        entries = {
+            "VID_1D50&PID_606F&MI_01": {
+                "5&abc&0&1": {"Device Parameters": {"PortName": "COM5"}},
+            },
+            "VID_1D50&PID_606F&MI_03": {
+                "5&ghost&0&3": {"Device Parameters": {"PortName": "COM5"}},
+            },
+        }
+        _install_fake_winreg(monkeypatch, entries)
+        p = SimpleNamespace(device="COM5", location="1-4:x.3")
+        assert usb_interface_number(p) == 3
+
+    def test_registry_duplicate_same_interface_kept(self, win, monkeypatch):
+        _install_fake_winreg(monkeypatch, {
+            "VID_1D50&PID_606F&MI_01": {
+                "5&a&0&1": {"Device Parameters": {"PortName": "COM5"}},
+                "5&b&0&1": {"Device Parameters": {"PortName": "com5"}},
+            },
+        })
+        assert _windows_port_interfaces() == {"COM5": 1}
+
+    def test_windows_map_injection_avoids_registry_read(self, win, monkeypatch):
+        def boom():
+            raise AssertionError("registry must not be read")
+        monkeypatch.setattr(tr, "_windows_port_interfaces", boom)
+        p = SimpleNamespace(device="COM6", location=None)
+        assert usb_interface_number(p, windows_map={"COM6": 3}) == 3
+        assert usb_interface_number(p, windows_map={}) is None
+
+    def test_location_then_hwid_fallback_priority(self, win, monkeypatch):
+        monkeypatch.setattr(tr, "_windows_port_interfaces", lambda: {})
+        p = SimpleNamespace(device="COM7", location="1-4:x.3",
+                            hwid=r"USB\VID_1D50&PID_606F&MI_01")
+        assert usb_interface_number(p) == 3
+        p2 = SimpleNamespace(device="COM7", location=None,
+                             hwid=r"USB\VID_1D50&PID_606F&MI_01")
+        assert usb_interface_number(p2) == 1
+        p3 = SimpleNamespace(device="COM7", location="1-4:x.300",
+                             hwid=r"USB\VID_1D50&PID_606F&MI_01")
+        assert usb_interface_number(p3) == 1
 
     def test_registry_reader_unreadable_returns_empty(self, win, monkeypatch):
         class _DeniedWinreg(ModuleType):
@@ -211,6 +331,16 @@ class TestPlatformDispatch:
         monkeypatch.setattr(sys, "platform", "linux")
         monkeypatch.setattr(tr, "_iface_from_sysfs", lambda *a, **k: 1)
         assert usb_interface_number(SimpleNamespace(location="1-4:x.1")) is None
+        assert usb_interface_number(SimpleNamespace(device=123, location="1-4:x.1")) is None
+
+    def test_bad_port_attribute_returns_none(self, monkeypatch):
+        class _BadPort:
+            @property
+            def device(self):
+                raise RuntimeError("property blew up")
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        assert usb_interface_number(_BadPort()) is None
 
     def test_non_linux_non_windows_returns_none(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")

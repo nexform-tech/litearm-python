@@ -56,6 +56,7 @@ from litearm.params import JointParams
 from litearm.transport import (
     SerialTransport,
     _find_cdc_port_with_reason,
+    find_cdc_port,
     is_tcp_target,
 )
 
@@ -73,7 +74,8 @@ def _cdc_discovery_error(reason: str) -> str:
                 "驱动是否正常；或显式传 port= 指定串口 (命令行用 --port)")
     if reason == "ambiguous":
         return ("找到 STM32 CDC (VID:PID 1d50:606f) 端口, 但无法唯一定位臂口 (interface 1) —— "
-                "可能同机插了多块板，或接口号无法确定 (没有 interface 1 口也会如此)；"
+                "可能同机插了多块板，或只识别到夹爪口 (interface 3)/接口号无法确定 "
+                "(没有 interface 1 口也会如此)；"
                 "请显式传 port= 指定臂口串口 (命令行用 --port)")
     return ("无法枚举串口 (pyserial 缺失或枚举失败)，无法自动发现 STM32 CDC 臂口 "
             "(VID:PID 1d50:606f, interface 1)；请显式传 port= 指定串口 (命令行用 --port)")
@@ -779,6 +781,8 @@ class Arm:
                  min_firmware: tuple = MIN_FW, q_tol: float = 0.03,
                  dq_tol: float = 0.10, arrive_frames: int = 3,
                  move_timeout: float = 15.0):
+        #: 构造函数入参或最近一次显式传入 `connect(port)` 的目标; `None` = 自动发现,
+        #: 关掉后重连时重新发现 (端口号可能已漂移).
         self._port = port
         #: 传输工厂（缺省 `SerialTransport`）。给它是为了接假传输做离线运行
         #: (`litearm.testing.FakeTransport`) —— 不需要真硬件就能起一个完整会话。
@@ -936,6 +940,8 @@ class Arm:
         ⚠ 幂等**不是**"永远不做事": 显式给了**另一个端口**时**真的改靶**。否则
         `connect("/dev/ttyACM2")` 会被静默吞掉 —— 用户以为连的是 ACM2, 实际还在
         ACM1, 而本模块一贯不接受"静默无效"。想**强制**重建同一个目标用 `reconnect()`。
+        显式传入的 `port` 会被记住, 之后的 `reconnect()` / `close()`+`connect()` 复用
+        同一目标而不重新自动发现; 自动发现的会话 (`port=None`) 每次重连重新发现。
         """
         # ⚠ 终态**不因 connect() 复活** (唯一的出路是新建一个 `Arm`) —— 见
         # `_reject_if_in_dfu` 与 `ArmIsInDfuError`。放在**最前**: 终态下连收尾动作都不做
@@ -944,8 +950,13 @@ class Arm:
         # ⚠ fork 守卫也放在**最前**: 否则下面那句"幂等早退"会在子进程里**成功返回 self**
         # —— 用户以为连上了, 拿到的是一个没有读线程的会话, 后果见 `ForkedSessionError`。
         self._reject_if_wrong_process()
-        # 幂等早退。比较的是**当前链路的 port** (不是 `self._port`): 后者只是构造函数的
-        # 入参, 省略端口时它是 `None` 而实际连上的端口是 `find_cdc_port()` 找到的那个。
+        if port:
+            # 显式目标记住: `reconnect()` / close+connect 复用同一目标, 不再跑 USB 自动发现.
+            # 自动发现的会话保持 `_port=None`, 重连时重新发现.
+            self._port = port
+        # 幂等早退。比较的是**当前链路的 port** (不是 `self._port`): `_port` 是构造/显式
+        # 传入的目标; 自动发现会话的 `_port` 是 `None`, 而实际连上的端口是 `find_cdc_port()`
+        # 找到的那个。
         # ⚠ `getattr` 兜底**射程比它读起来窄**: 第一个析取项 `port is None` 先命中, 所以
         # **无参 `connect()` 在 `_tr is not None` 时恒早退** (连关都不关) —— 对**没有
         # `.port`** 的传输 (自定义实现), "取不到 port 就当不同目标、宁可多重建一次"这条
@@ -1111,7 +1122,9 @@ class Arm:
 
         留下的比清掉的多, 每一条都是判据:
 
-        * `_port` —— **不是**会话状态: 它是构造函数的入参, 也正是"重连到同一台"的依据;
+        * `_port` —— **不是**会话状态: 它是构造函数的入参或最近一次显式传入的
+          `connect(port)` 目标, 也正是"重连到同一台"的依据; 自动发现的会话它是 `None`
+          (重连时重新发现);
         * `_cart` (在途笛卡尔记账) —— 刻意**不**在这里清: 断连那一刻在途 token 的结局
           (标成未知结局还是留给 `wait()` 自己超时) 是 `wait()` 的决定, 见 `connect()`
           里那段 (connect 重建它是另一处独立的收尾);
@@ -1196,6 +1209,8 @@ class Arm:
         的别名 (已连时它直接早退)。这里**先关**再连 —— 关是幂等的, 未连接时是空操作。
         ⚠ 终态下仍会抛 `ArmIsInDfuError` (来自 `connect()` 顶部那句守卫), 终态**不因
         重连复活。
+        显式目标 (构造函数入参或最近一次显式 `connect(port)`) 会被复用, 不重新自动发现;
+        自动发现的会话则重新发现 (端口号可能已漂移)。
         """
         self.close()
         return self.connect(port)

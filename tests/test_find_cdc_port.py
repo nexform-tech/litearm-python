@@ -38,7 +38,7 @@ def _patch_ports(monkeypatch, list_ports, ports):
 
 def _patch_ifaces(monkeypatch, mapping):
     monkeypatch.setattr(tr, "usb_interface_number",
-                        lambda p: mapping.get(p.device))
+                        lambda p, **kwargs: mapping.get(p.device))
 
 
 class TestFindCdcPort:
@@ -149,6 +149,77 @@ class TestFindCdcPort:
         monkeypatch.setitem(sys.modules, "serial.tools.list_ports", None)
         assert find_cdc_port() is None
 
+    def test_unusable_comports_result_returns_none(
+            self, monkeypatch, fake_list_ports):
+        monkeypatch.setattr(fake_list_ports, "comports", lambda: None)
+        assert find_cdc_port() is None
+
+    def test_bad_port_attributes_are_skipped(
+            self, monkeypatch, fake_list_ports):
+        class _BadPort:
+            @property
+            def vid(self):
+                raise RuntimeError("vid blew up")
+
+        class _BadDevicePort:
+            device = object()
+            vid, pid = _VID, _PID
+
+        _patch_ports(monkeypatch, fake_list_ports, [
+            _BadPort(), _BadDevicePort(), _port("/dev/ttyACM0"),
+        ])
+        _patch_ifaces(monkeypatch, {"/dev/ttyACM0": 1})
+        assert find_cdc_port() == "/dev/ttyACM0"
+
+    def test_empty_and_non_string_devices_are_filtered(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports, [
+            _port(None), _port(""), _port(123), _port("/dev/ttyACM0"),
+        ])
+        _patch_ifaces(monkeypatch, {"/dev/ttyACM0": 1})
+        assert find_cdc_port() == "/dev/ttyACM0"
+
+    def test_only_empty_device_candidates_is_no_board(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports, [
+            _port(None), _port(""), _port(123),
+        ])
+        _patch_ifaces(monkeypatch, {})
+        assert tr._find_cdc_port_with_reason() == (None, "no_board")
+
+    def test_probe_exception_is_ambiguous(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports,
+                     [_port("/dev/ttyACM0"), _port("/dev/ttyACM1")])
+
+        def boom(_p, **kwargs):
+            raise RuntimeError("probe failed")
+        monkeypatch.setattr(tr, "usb_interface_number", boom)
+        assert tr._find_cdc_port_with_reason() == (None, "ambiguous")
+
+    def test_windows_registry_mapping_read_once_per_find(
+            self, monkeypatch, fake_list_ports):
+        monkeypatch.setattr(sys, "platform", "win32")
+        calls = []
+
+        def fake_map():
+            calls.append(1)
+            return {"COM5": 1, "COM6": 3}
+        monkeypatch.setattr(tr, "_windows_port_interfaces", fake_map)
+        _patch_ports(monkeypatch, fake_list_ports, [
+            _port("COM5"), _port("COM6"),
+        ])
+        assert find_cdc_port() == "COM5"
+        assert len(calls) == 1
+
+
+def test_find_cdc_port_exports():
+    import litearm
+    import litearm.arm as arm_mod
+    assert litearm.find_cdc_port is tr.find_cdc_port
+    assert "find_cdc_port" in litearm.__all__
+    assert arm_mod.find_cdc_port is tr.find_cdc_port
+
 
 def test_explicit_port_connect_does_not_call_discovery(monkeypatch):
     import litearm.arm as arm_mod
@@ -162,6 +233,45 @@ def test_explicit_port_connect_does_not_call_discovery(monkeypatch):
     arm.connect("/dev/ttyACM7")
     try:
         assert seen == ["/dev/ttyACM7"]
+    finally:
+        arm.close()
+
+
+def test_explicit_port_is_remembered_for_reconnect_and_reopen(monkeypatch):
+    import litearm.arm as arm_mod
+    from litearm.testing import FakeTransport
+
+    def boom():
+        raise AssertionError("discovery must not be called for explicit port")
+    monkeypatch.setattr(arm_mod, "_find_cdc_port_with_reason", boom)
+    seen = []
+    arm = Arm(transport_factory=lambda p: seen.append(p) or FakeTransport())
+    try:
+        arm.connect("/dev/ttyACM7")
+        arm.reconnect()
+        arm.close()
+        arm.connect()
+        assert seen == ["/dev/ttyACM7", "/dev/ttyACM7", "/dev/ttyACM7"]
+        assert arm._port == "/dev/ttyACM7"
+    finally:
+        arm.close()
+
+
+def test_auto_discovered_port_is_rediscovered(monkeypatch):
+    import litearm.arm as arm_mod
+    from litearm.testing import FakeTransport
+
+    discovered = iter(["/dev/ttyACM0", "/dev/ttyACM1"])
+    monkeypatch.setattr(arm_mod, "_find_cdc_port_with_reason",
+                        lambda: (next(discovered), "ok"))
+    seen = []
+    arm = Arm(transport_factory=lambda p: seen.append(p) or FakeTransport())
+    try:
+        arm.connect()
+        assert arm._port is None
+        arm.reconnect()
+        assert seen == ["/dev/ttyACM0", "/dev/ttyACM1"]
+        assert arm._port is None
     finally:
         arm.close()
 

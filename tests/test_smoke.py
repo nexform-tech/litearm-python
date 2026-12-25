@@ -24,9 +24,29 @@ from litearm import _protocol as P
 from litearm import errors as E
 
 
+def _pyproject_version():
+    """Read [project].version from the checkout's pyproject.toml."""
+    path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "pyproject.toml")
+    try:
+        import tomllib
+    except ImportError:  # Python < 3.11
+        with open(path, encoding="utf-8") as f:
+            m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', f.read())
+        if m is None:
+            raise AssertionError("version not found in pyproject.toml")
+        return m.group(1)
+    with open(path, "rb") as f:
+        return tomllib.load(f)["project"]["version"]
+
+
 class PublicApiTest(unittest.TestCase):
     def test_version(self):
-        self.assertEqual(litearm.__version__, "2.5.0")
+        self.assertEqual(litearm.__version__, "1.8.0")
+
+    def test_pyproject_version_matches(self):
+        self.assertEqual(litearm.__version__, _pyproject_version())
 
     def test_error_hierarchy(self):
         self.assertTrue(issubclass(UnsupportedByFirmwareError, CommandRejectedError))
