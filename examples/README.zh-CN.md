@@ -72,6 +72,7 @@ LITEARM_PORT=tcp://127.0.0.1:5601 ./run_example.sh 06_cartesian.py --go
 | [07_vel_jitter_trace.py](07_vel_jitter_trace.py) | 慢速 `movej` 的逐拍采集（300 Hz 固件日志 + 100 Hz 实测流） | 是 |
 | [08_tcp_offset.py](08_tcp_offset.py) | 多点法最小二乘量工具 TCP 偏移（纯 `math`），量完交给 `set_tcp_offset` | 否（不发运动；`--go` 开始采点） |
 | [09_payload_identify.py](09_payload_identify.py) | 对着空载基线辨识末端负载的质量与质心，然后 `set_payload` | 是（且需要一份基线 JSON） |
+| [10_local_kinematics.py](10_local_kinematics.py) | SDK 本地 FK/IK/Jacobian 与带安全闸的位姿 PTP | 否（不带 `--go` 只预览） |
 
 每个脚本的 docstring 都写明了运行方式与安全注意事项。
 

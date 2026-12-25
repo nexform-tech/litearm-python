@@ -955,10 +955,6 @@ class Arm:
         # ⚠ fork 守卫也放在**最前**: 否则下面那句"幂等早退"会在子进程里**成功返回 self**
         # —— 用户以为连上了, 拿到的是一个没有读线程的会话, 后果见 `ForkedSessionError`。
         self._reject_if_wrong_process()
-        if port:
-            # 显式目标记住: `reconnect()` / close+connect 复用同一目标, 不再跑 USB 自动发现.
-            # 自动发现的会话保持 `_port=None`, 重连时重新发现.
-            self._port = port
         # 幂等早退。比较的是**当前链路的 port** (不是 `self._port`): `_port` 是构造/显式
         # 传入的目标; 自动发现会话的 `_port` 是 `None`, 而实际连上的端口是 `find_cdc_port()`
         # 找到的那个。
@@ -978,11 +974,20 @@ class Arm:
         if self._tr is not None:
             # 只有"改靶"才走到这里 (同目标已在上面早退) —— 先收干净旧会话再开新的。
             self.close()
+        if port:
+            # 显式目标记住: `reconnect()` / close+connect 复用同一目标, 不再跑
+            # USB 自动发现; 自动发现的会话保持 `_port=None`, 每次重连重新发现.
+            self._port = port
         p = port or self._port
         if not p:
-            p, reason = _find_cdc_port_with_reason()
+            # Public hook first (downstream tests/callers may monkeypatch
+            # `litearm.arm.find_cdc_port`); only classify the failure reason
+            # when it returns None.
+            p = find_cdc_port()
             if not p:
-                raise TransportError(_cdc_discovery_error(reason))
+                p, reason = _find_cdc_port_with_reason()
+                if not p:
+                    raise TransportError(_cdc_discovery_error(reason))
         # 唯一的传输构造点（`reconnect()` = `close()` + 本函数，故也走这里）。
         # 注入了工厂就用工厂 —— 离线 (`testing.FakeTransport`) 与真机走同一条会话装配路径。
         if self._transport_factory is not None:
@@ -2716,8 +2721,8 @@ class Arm:
         for k, v in enumerate(g):
             self.set_ff_scalar(6, k, float(v))
 
-    def save_params(self) -> None:
-        """持久化当前运行时参数到 Flash (固件异步, ~0.5-1s)。
+    def save_params(self, timeout: float = 6.0) -> None:
+        """持久化当前运行时参数到 Flash (实测 ~1.86 s，最坏约 4 s)。
 
         ⚠⚠ **不可逆的 Flash 写。** 它把当前 RAM 参数整组写进 flash, 并**覆盖**该臂此前
         保存的记录 —— 包括逐台辨识的动力学模型 (整扇区擦除, 旧记录不可恢复)。没有 undo:
@@ -2729,17 +2734,19 @@ class Arm:
         本方法**不代劳 `disable()`** —— 失能瞬间位置环不再托住臂, 有负载/侧装时臂会因
         自重下垂; 请先托住臂或走到低位再调用。
 
-        ⚠ **夹爪 slcan 串口占用总线时会被拒绝** (`ERR{0x25,0x06}`): 固件 1.17.0+
-        在 SLCAN owner 下拒绝 0x25（单 bank Flash 擦写会让 CPU/所有 ISR 停顿约
-        1.86 s，夹爪会触发通信丢失故障）。先关闭夹爪串口（`C\\r` / 断开夹爪页）再保存。
+        ⚠ **任一双入口占用总线时会被拒绝** (`ERR{0x25,0x06}`): 固件 1.17.0+
+        在 SLCAN（夹爪串口）或 gs_usb（`can0`）owner 下拒绝 0x25（单 bank Flash 擦写会
+        让 CPU/所有 ISR 停顿约 1.86 s，夹爪/末端设备会触发通信丢失故障）。先关闭夹爪
+        串口（`C\\r` / 断开夹爪页）或执行 `ip link set can0 down` 再保存。
 
-        ⚠ 固件在擦写期间 CPU 会阻塞约 1s (看门狗为此放宽到 ~8s)。这 ~0.5-1s 内**不要
-        掉电/拔线/进 DFU**, 否则可能留下半写的参数区。调用返回只表示固件已受理; 真要确认
-        写进去了, 重新上电后回读参数, 不要只看 ACK。
+        ⚠ 固件在擦写期间 CPU 会阻塞约 1.86 s（数据手册最坏约 4 s；看门狗为此放宽到
+        ~8 s）。这段时间内**不要掉电/拔线/进 DFU**, 否则可能留下半写的参数区。默认
+        `timeout=6.0` 对齐固件 6 s 保存窗口；ACK 在擦写+读回 CRC 校验完成后才返回，
+        失败回 `ERR{0x25,0x03}`。真要核对值，仍建议重新上电后回读参数。
         """
         # ⚠ 0x25 是整扇区擦写: 不可逆, 且固件要求失能。不要为了"省事"在本方法里
         # 自动 disable() —— 那会替调用方做一次可能让臂下垂的安全决策。
-        self._cmd(P.CMD_PARAM_SAVE, b"", "save_params", timeout=2.5)
+        self._cmd(P.CMD_PARAM_SAVE, b"", "save_params", timeout=timeout)
 
     # ---------- DFU (SDK 里唯一的终端态操作) ----------
     def _wait_until_link_lost(self, timeout: float) -> bool:

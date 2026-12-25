@@ -561,7 +561,7 @@ tell Cartesian failures apart.
 
 ### Read the payload via `.value`
 
-The 11 "read one frame" getters return the envelope `Msg(value, hz, timestamp)` — `.value` is
+The 12 "read one frame" getters return the envelope `Msg(value, hz, timestamp)` — `.value` is
 the payload itself, while `hz` / `timestamp` are how often frames of that kind arrive and when
 the last one landed. If **both are 0**, no frame of that kind has ever arrived.
 
@@ -673,6 +673,8 @@ See [examples/README.md](https://github.com/nexform-tech/litearm-python/blob/mai
 - `10_local_kinematics.py` — SDK-local FK/IK/Jacobian and guarded pose PTP
 - `06_cartesian.py` — Cartesian lines / arcs / waypoints
 - `07_vel_jitter_trace.py` — 300 Hz per-tick capture
+- `08_tcp_offset.py` — multi-point tool TCP offset measurement
+- `09_payload_identify.py` — payload mass / CoM identification
 
 The examples are **read-only by default**; anything that moves needs `--go`. Examples that move
 leave the arm enabled and holding position when they finish. Run them from the repository root:

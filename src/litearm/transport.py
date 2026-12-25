@@ -39,7 +39,7 @@ _CDC_PID = 0x606F
 #: `list_ports_windows.py` 用正则捕获 `MI_(\d{2})` 后以 `int()` (十进制) 解析, 再格式化成
 #: `:x.<N>`。对当前板子的 interface 1 / 3 (`MI_01` / `MI_03`) 十进制与接口号一致,
 #: 但别把这条解析外推到其它值 (例如 `MI_10` 会被 pyserial 当成 10 而非 0x10)。
-_LOCATION_IFACE_RE = re.compile(r":x\.(\d+)$")
+_LOCATION_IFACE_RE = re.compile(r":x\.(\d{1,3})$")
 
 #: 硬件 ID 兜底: 部分 pyserial 版本/平台会把 `MI_xx` 留在 `hwid` 里。
 #: 前后必须是分隔符 (`&` `\` `/` 空格 或边界), 防止序列号里恰好含 "MI_01" 误命中。
@@ -167,7 +167,9 @@ def _windows_port_interfaces(vid: int = _CDC_VID, pid: int = _CDC_PID) -> dict[s
                     except OSError:
                         continue
                     if isinstance(port_name, str) and port_name.strip():
-                        com = port_name.strip().upper()
+                        com = _normalize_com_name(port_name)
+                        if not com:
+                            continue
                         if com in result and result[com] != iface:
                             conflicts.add(com)
                         elif com not in conflicts:
@@ -244,12 +246,18 @@ def usb_interface_number(
                 items = list(mapping.items())
             except Exception:  # noqa: BLE001 - 注入的映射不可枚举: 回退 location
                 items = []
+            matched = set()
             for name, iface in items:
-                if (isinstance(name, str)
+                if (com and isinstance(name, str)
                         and _normalize_com_name(name) == com
                         and isinstance(iface, int)
                         and not isinstance(iface, bool)):
-                    return iface
+                    matched.add(iface)
+            if len(matched) == 1:
+                return next(iter(matched))
+            if len(matched) > 1:
+                # Conflicting entries for the same COM: never guess an interface.
+                return None
         n = _iface_from_location(location)
         if n is not None:
             return n
@@ -328,7 +336,7 @@ def _find_cdc_port_with_reason() -> Tuple[Optional[str], str]:
             continue
         if vid != _CDC_VID or pid != _CDC_PID:
             continue
-        if not isinstance(device, str) or not device:
+        if not isinstance(device, str) or not device.strip():
             continue
         candidates.append((p, device))
     if not candidates:

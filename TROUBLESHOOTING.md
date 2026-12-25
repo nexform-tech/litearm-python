@@ -120,7 +120,7 @@ the IK branch.
 | Origin | Meaning |
 | --- | --- |
 | The `err` field in the `0x4E` reply (`CartPlan.err`) | The **planning result itself**: unreachable / collinear / over capacity / out of range |
-| The second byte of `RSP_ERR` | The **gate reason code**: not enabled `0x03` / hand-guiding `0x04` / `drop_hold` `0x06` |
+| The second byte of `RSP_ERR` | The **gate reason code**: not enabled `0x03` / hand-guiding `0x04` / `drop_hold` `0x06`; on command `0x25` `0x06` means a CAN entry (gripper SLCAN or `can0`) owns the bus, not drop_hold |
 
 **Both take values 1–6 and the meanings are unrelated.** When you get a "3", first ask which
 route it came from.
@@ -293,10 +293,11 @@ is also **global and persistent** (it stays in effect until a reset-semantics ca
 same thing as the per-trajectory factor in `movej(speed=0..1)`. The argument must be an **`int`
 in 0..100**; `bool` and out-of-range values are rejected locally.
 
-**`set_joint_limits()` is not idempotent.**
-The firmware **only allows narrowing**, so writing the **current** values back is judged a
-"widening request" and rejected (`ERR[23,2]`). ⇒ Do not use it for a read-modify-write
-round-trip check.
+**`set_joint_limits()` history.**
+Firmware **1.14.3+ allows widening** as well (values are clamped to each joint's ±PMAX; widened
+limits are **RAM-only** and reload from flash at boot). Firmware **< 1.14.3 only allowed
+narrowing**, so writing the current values back could be judged a widening request and rejected
+(`ERR[23,2]`). On 1.14.3+ writing the current values back is ACKed and kept unchanged.
 
 ---
 
@@ -309,7 +310,7 @@ Do not assume any of the following has been verified:
 - `reset_factory()` (it wipes tuned parameters);
 - The **success** path of `move_c()` — no reliably successful arc was constructed;
 - `move_js` / `send_mit` / `send_mit_all` — never run on hardware;
-- The **effective narrowing** of `set_joint_limits()` (only "writing the old value back is rejected" was verified);
+- `set_joint_limits()` widening/clamping on every 1.14.3+ firmware variant;
 - Whether **`capture()` always records 0 ticks with the arm disabled** — field notes only, no test in the code;
 - **Windows** — not yet verified.
 

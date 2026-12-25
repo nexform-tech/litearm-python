@@ -45,7 +45,7 @@ pip install -e .
 本地运动学与碰撞检测是可选的重依赖能力，按需安装：
 
 ```bash
-pip install -e ".[robotics]"
+pip install "litearm-python[robotics]"
 ```
 
 若当前终端 source 过 ROS，ROS 的 `PYTHONPATH` / `LD_LIBRARY_PATH` 可能把另一 Python
@@ -72,7 +72,7 @@ VR/伺服控制所需的 `lite-vr` 精确微分逆解也已独立提供，不会
 `Arm.ik()`：
 
 ```bash
-pip install -e ".[ik]"
+pip install "litearm-python[ik]"
 ```
 
 向 `litearm.exact_ik.exact_task_velocity(J, twist, lower, upper)` 传雅可比、任务速度和
@@ -521,7 +521,7 @@ litearm-python --port tcp://127.0.0.1:5601 status
 
 ### 读值要走 `.value`
 
-11 个"读一帧"接口返回的是信封 `Msg(value, hz, timestamp)` —— `.value` 才是数据本身，
+12 个"读一帧"接口返回的是信封 `Msg(value, hz, timestamp)` —— `.value` 才是数据本身，
 `hz` / `timestamp` 是这类帧的到达频率与最近到达时刻。两者**同时为 0** 表示这类帧从没到过。
 
 ```python
@@ -620,6 +620,8 @@ p.start()
 - `10_local_kinematics.py` — SDK 本地 FK/IK/Jacobian 与安全位姿 PTP
 - `06_cartesian.py` — 笛卡尔直线 / 圆弧 / 多路点
 - `07_vel_jitter_trace.py` — 300 Hz 逐拍采集
+- `08_tcp_offset.py` — 多点法量工具 TCP 偏移
+- `09_payload_identify.py` — 末端负载质量/质心辨识
 
 样例**默认只读**，会运动的必须加 `--go`。会动的样例结束时保持使能持位（不失能）。
 都在仓库根目录执行：

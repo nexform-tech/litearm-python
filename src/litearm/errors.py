@@ -313,6 +313,10 @@ ERR_TEXT = {
     (0x0C, 0x02): "axis_mask 非法（0 或含本机型不存在的轴）",
     (0x0C, 0x03): "标零/参数保存正在执行，稍后重试",
     (0x0C, 0x04): "须先失能（enabled 或 enable_pending）",
+    (0x0D, 0x05): "忙 —— 电机能力自检/校验进行中；稍后重试",
+    (0x22, 0x05): "忙 —— 电机能力自检/校验进行中；稍后重试",
+    (0x23, 0x05): "忙 —— 电机能力自检/校验进行中；稍后重试",
+    (0x26, 0x05): "忙 —— 电机能力自检/校验进行中（item31 依赖 active caps）；稍后重试",
     (0x0C, 0x05): "急停/掉线锁存 (drop_hold)/关节故障/CMODE 校验失败/0xAA 超时/"
                   "被安全事件中止 (含非选中轴 joint_fault、选中轴非限位原因故障)",
     (0x0C, 0x06): "零点不在该轴软限位 [q_min, q_max] 内",
@@ -333,6 +337,10 @@ ERR_TEXT = {
     (0x10, 0x06): "**锁存, 须先 RESET** —— EMERGENCY 或 joint_fault 非 0 "
                   "(重发无用)。⚠ 码值虽与运动命令的 0x06 相同, 但**判据不同** —— "
                   "本档只看 EMERGENCY / joint_fault, 不判掉线刚性持位锁存",
+    (0x10, 0x09): "电机 RID_PMAX/VMAX/TMAX 与 active motor caps 的 mit_* 不一致 —— "
+                  "**重发无用**; 修正 motor caps 或电机寄存器后重新使能",
+    (0x10, 0x0A): "可重试 —— Enable 前 RID 回读窗口耗尽仍未确认 (电机未应答/掉线); "
+                  "重发会重新校验",
     (0x10, 0x07): "部分轴 CMODE 补写预算耗尽仍未进 MIT —— **重发无用**, 须现场排查 "
                   "(该状态下不使能: 位置/速度模式的轴收到 MIT 帧不执行, "
                   "使能等于让它失力下垂)",
@@ -341,6 +349,8 @@ ERR_TEXT = {
     (0x15, 0x01): "载荷必须为空 (本命令不吃参数)",
     (0x15, 0x02): "ROM 系统 bootloader 向量表无效 —— 跳过去也起不来, 故当场拒 "
                   "(不是「答应了却没做」)",
+    (0x15, 0x06): "夹爪 SLCAN 串口正占用总线 (owner==SLCAN) —— 进入 ROM bootloader "
+                  "会永久停止 FDCAN1，夹爪将通信丢失；先关闭夹爪串口 (发 C 释放) 再升级",
     (0x15, 0x03): "使能中, 或使能在途 (enable_pending) —— 跳转会停 TIM3, "
                   "电机 100ms 后松开, 有重力负载则下垂",
 
@@ -398,12 +408,15 @@ ERR_TEXT = {
                   "**两处都会发本码**: 受理时, 以及异步擦写执行前对武装态的复查",
     (0x25, 0x03): "**异步保存失败** —— flash_store_save() 返回 false (擦写未成功)。"
                   "⚠ 与 0x04 不同, 它**在受理之后**才到达 (main 循环里执行)",
-    (0x25, 0x06): "夹爪 SLCAN 串口正占用总线 (owner==SLCAN) —— 单 bank Flash 擦写会停顿"
-                  "CPU/ISR ~1.86s，因此固件拒绝保存；先关闭夹爪串口 (发 C 释放) 再保存",
+    (0x25, 0x05): "忙 —— 电机能力自检 (ctrl_motor_check_active) 或参数保存/恢复出厂"
+                  "进行中；稍后重试",
+    (0x25, 0x06): "CAN 入口正占用总线 (SLCAN 夹爪串口 owner==SLCAN，或 can0/gs_usb owner==GSUSB)"
+                  " —— 单 bank Flash 擦写会停顿 CPU/ISR ~1.86s，因此固件拒绝保存；"
+                  "先关闭夹爪串口 (发 C 释放) 或执行 `ip link set can0 down` 再保存",
 
     (0x36, 0x04): "武装中 (enabled 或 enable_pending 在途) —— 须先失能",
-    (0x36, 0x05): "flash 参数保存进行中 —— **忙, 稍后重试** (两处判据: "
-                  "g_param_save_active / flash_store_is_saving; 交错会毁参数)",
+    (0x36, 0x05): "flash 参数保存进行中 / 电机能力自检进行中 —— **忙, 稍后重试** "
+                  "(两处判据: g_param_save_active / flash_store_is_saving; 交错会毁参数)",
     (0x36, 0x03): "flash 失效化失败 —— 恢复出厂未生效 (RAM 与 flash 都保持旧值, "
                   "回本码才是真话)",
 
@@ -551,7 +564,7 @@ def err_reason(cmd: int, code: int) -> str:
 #:   与 `0x06` 是同一类浪费, 且 `0x00` 那一档白白把
 #:   :class:`UnsupportedByFirmwareError` ("固件太旧") 的判定推迟 **3.3 秒**。
 #:   白名单对**将来新增的码**也 fail-fast 且不静默 (异常里带着原始码)。
-ENABLE_RETRYABLE_CODES = frozenset({0x03})
+ENABLE_RETRYABLE_CODES = frozenset({0x03, 0x0A})
 
 
 # ── 跨线错误（原住在 litearm-server）───────────────────────────────────────
@@ -604,7 +617,7 @@ CMD_NAMES = {
     0x05: "MOVE_MIT_ALL", 0x06: "ZERO_G", 0x07: "MOVE_J_SYNC",
     0x08: "JOINT_FOLLOW", 0x10: "ENABLE", 0x11: "DISABLE",
     0x12: "EMERGENCY_STOP", 0x13: "CLEAR_FAULTS", 0x14: "RESET",
-    0x0C: "MOTOR_ZERO", 0x15: "ENTER_DFU", 0x20: "SET_MOTION_MODE",
+    0x0C: "MOTOR_ZERO", 0x15: "ENTER_DFU", 0x1D: "GET_MOTOR_CHECK", 0x20: "SET_MOTION_MODE",
     0x21: "SET_SPEED_PERCENT",
     0x22: "SET_JOINT_PARAM", 0x23: "SET_JOINT_LIMITS", 0x24: "GET_JOINT_PARAM",
     0x25: "PARAM_SAVE", 0x26: "SET_FF_VEC", 0x27: "SET_FF_FLAGS",
@@ -797,11 +810,38 @@ _OVERRIDES = {
         "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
         "en-US": ("armed — must be disabled first", "call disable() first"),
     },
+    (0x25, 0x05): {
+        "zh-CN": ("忙 —— 电机能力自检或参数保存进行中，参数未写 Flash",
+                  "稍后重试（等自检/保存完成）"),
+        "en-US": ("busy — motor capability check or parameter save in progress; "
+                  "nothing was written",
+                  "retry shortly (wait for the check/save to finish)"),
+    },
     (0x25, 0x06): {
-        "zh-CN": "夹爪串口 (SLCAN) 正占用总线，参数未写 Flash —— 先关闭夹爪串口"
-                 "（发 C 释放 / 断开夹爪页）再保存",
-        "en-US": "gripper serial (SLCAN) owns the bus; nothing was written — "
-                 "close the gripper serial port (send C / disconnect the gripper page) and retry",
+        "zh-CN": ("CAN 入口正占用总线（夹爪 SLCAN 串口或 can0/gs_usb），参数未写 Flash",
+                  "先关闭夹爪串口（发 C 释放 / 断开夹爪页），或执行 `ip link set can0 down`，再保存"),
+        "en-US": ("a CAN entry owns the bus (gripper SLCAN serial or can0/gs_usb); "
+                  "nothing was written",
+                  "close the gripper serial port (send C / disconnect the gripper page) "
+                  "or run `ip link set can0 down`, then retry"),
+    },
+    (0x15, 0x06): {
+        "zh-CN": ("夹爪 SLCAN 串口正占用总线 —— 不能进入 DFU",
+                  "先关闭夹爪串口（发 C 释放 / 断开夹爪页）再升级"),
+        "en-US": ("gripper SLCAN serial owns the bus — cannot enter DFU",
+                  "close the gripper serial port (send C / disconnect the gripper page) first"),
+    },
+    (0x10, 0x09): {
+        "zh-CN": ("电机 RID_PMAX/VMAX/TMAX 与 active motor caps 不一致 —— 重发无用",
+                  "用 CMD_GET_MOTOR_CHECK (0x1D) 查看具体差异；修正后重新使能"),
+        "en-US": ("motor RID_PMAX/VMAX/TMAX mismatch active motor caps — do not retry",
+                  "use CMD_GET_MOTOR_CHECK (0x1D) to inspect the diff; fix and enable again"),
+    },
+    (0x10, 0x0A): {
+        "zh-CN": ("Enable 前 RID 回读窗口耗尽仍未确认 —— 可重试",
+                  "重新调用 enable()（会重新校验）"),
+        "en-US": ("pre-enable RID read-back window expired unconfirmed — retryable",
+                  "retry enable() to run the check again"),
     },
 }
 

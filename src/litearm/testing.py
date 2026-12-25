@@ -192,32 +192,40 @@ KIN_BENCH_TEXT = (
     #   1.14.4 在行首新增 rq/rpy/rdrop/raa4/cmu, 并追加第 3 帧 LINKS (rxs0..rxs6)。
     "LINK rq=41 rpy=39 rdrop=2 raa4=3 cmu=1 "
     "crc=3 ovf=11 rfd=1 txf=7 rxlen=5 rxl0=13 rxl1=17 rbd=19 "
-    "cmode=127 cmb=23 tfe=1 tfd=2 tfc=3 tfs=0 tfm=1 tec=29 rec=31 psr=8 "
+    "cmode=127 cmb=23 \n"
+    "LINK2 tec=29 rec=31 psr=8 "
     "ebo=0 eep=0 eew=0 epa=0 epd=0 "
     " loop_k=2 ovr=4  flt=12345 /6 st=1 \n"
-    "LINKS rxs0=101 rxs1=102 rxs2=103 rxs3=104 rxs4=105 rxs5=106 rxs6=107 \n"
+    "LINKS rxs0=101 rxs1=102 rxs2=103 rxs3=104 rxs4=105 rxs5=106 rxs6=107 "
+    "tfe=1 tfd=2 tfc=3 tfs=0 tfm=1  srx=5 stx=6 \n"
 )
 
 
 def _split_kin_bench(text, one_frame=False):
-    """把 KIN_BENCH 全文按**真机那样**拆帧 (1.14.4: 耗时 / LINK / LINKS 三帧)。
+    """把 KIN_BENCH 全文按**真机那样**拆帧 (1.17.0: 耗时 / LINK / LINK2 / LINKS)。
 
     固件侧 `[H-9 fix 2026-09-13]` 把耗时与 LINK 拆两帧 (单帧 255B 上限);
-    1.14.4 再把逐轴 `LINKS` 拆成第 3 帧。
+    1.14.4 加 LINKS; 1.17.0 再把 LINK 拆成 LINK/LINK2 并把失败桶并入 LINKS。
 
-    ⚠ 拆点取 **`LINK` / `LINKS` 行首** —— 固件是重置缓冲后从这些行重新写。
+    ⚠ 每个 `LINK`/`LINK2`/`LINKS` 行各成一帧 (固件是重置缓冲后从行首重新写)。
     ⚠ 不含 `LINK` 的文本仍回**一帧** —— 空文本要走 `parse_kin_bench` 的
       "空回执 = 异常" 判据, 拆成零帧会让那条判据变成"收不到帧"。
     """
-    if "LINK" not in text:
+    if "LINK" not in text or one_frame:
         return [text]
-    head, _, tail = text.partition("LINK")
-    if "LINKS" in tail:
-        mid, _, links = tail.partition("LINKS")
-        parts = [head, "LINK" + mid, "LINKS" + links]
-    else:
-        parts = [head, "LINK" + tail]
-    return parts[:1] if one_frame else parts
+    parts = []
+    cur = []
+    for line in text.splitlines(keepends=True):
+        if line.startswith(("LINK", "LINK2", "LINKS")):
+            if cur:
+                parts.append("".join(cur))
+                cur = []
+            parts.append(line)
+        else:
+            cur.append(line)
+    if cur:
+        parts.append("".join(cur))
+    return parts or [text]
 
 
 def _mk_log(n_ticks: int, n: int) -> bytes:
@@ -354,7 +362,7 @@ class FakeTransport:
         self._log_read_calls = 0
         #: KIN_BENCH 回文本 (可改写成空/畸形以测异常路径)
         self.kin_bench_text = KIN_BENCH_TEXT
-        #: 模拟**旧固件**: 只发第 1 帧 (耗时帧), 不发 LINK/LINKS 诊断帧。
+        #: 模拟**旧固件**: 只发第 1 帧 (耗时帧), 不发 LINK/LINK2/LINKS 诊断帧。
         #: 用于钉住"收附加帧超时不是错误"这条兼容行为。
         self.kin_bench_one_frame = False
         #: 覆盖 GET_TCP 回读的位置/朝向 (模拟固件的 rpy 规范化 —— 含万向锁强制 yaw=0,
