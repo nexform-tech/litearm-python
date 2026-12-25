@@ -20,6 +20,9 @@
 """
 from __future__ import annotations
 
+import os
+import re
+import sys
 import threading
 import weakref
 from typing import Optional, Tuple
@@ -29,6 +32,148 @@ from litearm.errors import TransportError
 
 _CDC_VID = 0x1D50
 _CDC_PID = 0x606F
+
+#: pyserial 在 Windows 上由 `MI_xx` 推导出的 location 后缀 (如 `1-4:x.1`)。
+#: ⚠ 它是 pyserial 用**十进制**格式化 `bInterfaceNumber` 得到的 (`list_ports_windows.py`),
+#: 不是十六进制 —— 与注册表键名里的 `MI_xx` 十六进制不同。
+_LOCATION_IFACE_RE = re.compile(r":x\.(\d+)$")
+
+
+def _iface_from_sysfs(device: str, root: str = "/sys/class/tty") -> Optional[int]:
+    """Linux: 读 `<root>/<tty>/device/bInterfaceNumber` (cdc_acm 的 tty 对应控制接口)。
+
+    按设备路径的 basename 找 sysfs 项 (如 `/dev/ttyACM0` -> `ttyACM0`), 再沿
+    `device` 软链读 `bInterfaceNumber` —— 与 ttyACM 编号无关, 不受枚举序号漂移影响。
+    文件缺失/内容非法时返回 None。
+    """
+    try:
+        raw = os.fspath(device)
+    except TypeError:
+        return None
+    if not isinstance(raw, str):
+        return None
+    name = os.path.basename(raw.rstrip("/\\"))
+    if not name or name in (".", ".."):
+        return None
+    path = os.path.join(root, name, "device", "bInterfaceNumber")
+    try:
+        with open(path, "rb") as f:
+            text = f.read(64).strip()
+    except OSError:
+        return None
+    if re.fullmatch(rb"[0-9A-Fa-f]{1,2}", text) is None:
+        return None
+    return int(text, 16)
+
+
+def _iface_from_location(location: Optional[str]) -> Optional[int]:
+    """解析 pyserial `ListPortInfo.location` 的 `:x.<N>` 后缀 (Windows, 十进制)。"""
+    if not isinstance(location, str):
+        return None
+    m = _LOCATION_IFACE_RE.search(location.strip())
+    if m is None:
+        return None
+    n = int(m.group(1))
+    return n if 0 <= n <= 0xFF else None
+
+
+def _windows_port_interfaces(vid: int = _CDC_VID, pid: int = _CDC_PID) -> dict[str, int]:
+    """Windows: 注册表 `PortName -> interface`, 键为 `VID_xxxx&PID_xxxx&MI_xx` 下的实例。
+
+    路径: `HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USB\\VID_...&PID_...&MI_xx\\*\\Device Parameters\\PortName`。
+    非 Windows / 注册表不可读时返回 `{}` (不抛)。`winreg` 只在 win32 导入。
+    """
+    if sys.platform != "win32":
+        return {}
+    try:
+        import winreg
+    except Exception:
+        return {}
+    result: dict[str, int] = {}
+    prefix = f"VID_{vid:04X}&PID_{pid:04X}&MI_"
+    try:
+        usb_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"SYSTEM\CurrentControlSet\Enum\USB")
+    except OSError:
+        return result
+    try:
+        i = 0
+        while True:
+            try:
+                key_name = winreg.EnumKey(usb_key, i)
+            except OSError:
+                break
+            i += 1
+            if not key_name.upper().startswith(prefix):
+                continue
+            try:
+                iface = int(key_name[len(prefix):], 16)
+            except ValueError:
+                continue
+            try:
+                mi_key = winreg.OpenKey(usb_key, key_name)
+            except OSError:
+                continue
+            try:
+                j = 0
+                while True:
+                    try:
+                        instance = winreg.EnumKey(mi_key, j)
+                    except OSError:
+                        break
+                    j += 1
+                    try:
+                        params = winreg.OpenKey(
+                            mi_key, instance + r"\Device Parameters")
+                        try:
+                            port_name, _ = winreg.QueryValueEx(params, "PortName")
+                        finally:
+                            winreg.CloseKey(params)
+                    except OSError:
+                        continue
+                    if isinstance(port_name, str) and port_name.strip():
+                        result[port_name.strip().upper()] = iface
+            finally:
+                winreg.CloseKey(mi_key)
+    finally:
+        winreg.CloseKey(usb_key)
+    return result
+
+
+def usb_interface_number(port: object) -> Optional[int]:
+    """探测一个串口对应的 USB 接口号 (`bInterfaceNumber`)。
+
+    `port`: `ListPortInfo` 样对象 (有 `.device` / `.location`) 或设备字符串。
+    Linux 读 sysfs; Windows 查注册表 `PortName -> COM` 映射 (按 COM 名大小写不敏感匹配),
+    查不到再解析 `.location` 的 `:x.<N>` 后缀; 其它平台返回 None。
+    """
+    if hasattr(port, "device") or hasattr(port, "location"):
+        device = getattr(port, "device", None)
+        location = getattr(port, "location", None)
+    elif isinstance(port, str):
+        device, location = port, None
+    else:
+        try:
+            device, location = os.fspath(port), None
+        except TypeError:
+            device, location = None, None
+
+    if sys.platform.startswith("linux"):
+        if not isinstance(device, str) or not device:
+            return None
+        return _iface_from_sysfs(device)
+    if sys.platform == "win32":
+        if isinstance(device, str) and device:
+            try:
+                mapping = _windows_port_interfaces()
+            except Exception:  # noqa: BLE001 - 注册表不可读时回退 location
+                mapping = {}
+            com = device.strip().upper()
+            for name, iface in mapping.items():
+                if isinstance(name, str) and name.strip().upper() == com:
+                    return iface
+        return _iface_from_location(location)
+    return None
 
 #: 以 SOF 起算但未收齐的"残缺帧"最多允许等待的时间。
 #: 真帧在 921600 baud 下 260B 上限约 2.8ms 即收齐; 噪声里凑出的**假帧头**
