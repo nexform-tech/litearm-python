@@ -53,13 +53,31 @@ from litearm.log import ArmLog
 from litearm.kinematics import Kinematics
 from litearm.model import ModelParams
 from litearm.params import JointParams
-from litearm.transport import SerialTransport, find_cdc_port, is_tcp_target
+from litearm.transport import (
+    SerialTransport,
+    _find_cdc_port_with_reason,
+    is_tcp_target,
+)
 
 __all__ = ["Arm", "Msg", "main", "MIN_FW", "FIRMWARE_PREFIX"]
 
 #: 后端要求的最低固件 (B1+B4 + move_j 受控静止保持语义 + 6+21N 状态帧/joint_fault/enabled 位)
 MIN_FW = (1, 5, 0)
 FIRMWARE_PREFIX = "Litearm"
+
+
+def _cdc_discovery_error(reason: str) -> str:
+    """`Arm.connect()` 自动发现失败时的错误文案 (按原因区分, 不把歧义说成"没找到")。"""
+    if reason == "no_board":
+        return ("未找到 STM32 CDC 设备 (VID:PID 1d50:606f) —— 请检查是否已插好板子、"
+                "驱动是否正常；或显式传 port= 指定串口 (命令行用 --port)")
+    if reason == "ambiguous":
+        return ("找到 STM32 CDC (VID:PID 1d50:606f) 端口, 但无法唯一定位臂口 (interface 1) —— "
+                "可能同机插了多块板，或接口号无法确定 (没有 interface 1 口也会如此)；"
+                "请显式传 port= 指定臂口串口 (命令行用 --port)")
+    return ("无法枚举串口 (pyserial 缺失或枚举失败)，无法自动发现 STM32 CDC 臂口 "
+            "(VID:PID 1d50:606f, interface 1)；请显式传 port= 指定串口 (命令行用 --port)")
+
 
 #: 零重力保活周期。固件 `watchdog_timeout_s = 0.10s`, 且 0x06 自带 watchdog_kick
 #: (「重发即保活」)—— 取 0.04s 留 2.5 倍余量。
@@ -766,7 +784,7 @@ class Arm:
         #: (`litearm.testing.FakeTransport`) —— 不需要真硬件就能起一个完整会话。
         #: ⚠ **注入点排在 `connect()` 的 `find_cdc_port()` 空值检查之后**（见那里），
         #: 所以调用方**必须同时给一个占位 port**（如 `"fake"`）：否则无硬件时会在走到
-        #: 本工厂**之前**就抛 `TransportError("未找到 STM32 CDC")`。
+        #: 本工厂**之前**就抛 `TransportError` (自动发现失败/歧义)。
         #: ⚠ 带前导下划线是**刻意**的 —— 它只给离线假传输用, 不属于公开 API
         #: (`dir(arm)` 的公开成员检查看不见它)。不要为了图方便把它改成公开参数。
         self._transport_factory = transport_factory
@@ -944,9 +962,11 @@ class Arm:
         if self._tr is not None:
             # 只有"改靶"才走到这里 (同目标已在上面早退) —— 先收干净旧会话再开新的。
             self.close()
-        p = port or self._port or find_cdc_port()
+        p = port or self._port
         if not p:
-            raise TransportError("未找到 STM32 CDC (VID:PID 1d50:606f), 请用 --port 指定")
+            p, reason = _find_cdc_port_with_reason()
+            if not p:
+                raise TransportError(_cdc_discovery_error(reason))
         # 唯一的传输构造点（`reconnect()` = `close()` + 本函数，故也走这里）。
         # 注入了工厂就用工厂 —— 离线 (`testing.FakeTransport`) 与真机走同一条会话装配路径。
         if self._transport_factory is not None:

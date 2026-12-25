@@ -33,9 +33,12 @@ from litearm.errors import TransportError
 _CDC_VID = 0x1D50
 _CDC_PID = 0x606F
 
-#: pyserial 在 Windows 上由 `MI_xx` 推导出的 location 后缀 (如 `1-4:x.1`)。
-#: ⚠ 它是 pyserial 用**十进制**格式化 `bInterfaceNumber` 得到的 (`list_ports_windows.py`),
-#: 不是十六进制 —— 与注册表键名里的 `MI_xx` 十六进制不同。
+#: pyserial 在 Windows 上由 hardware id 里的 `MI_xx` 推导出的 location 后缀
+#: (如 `1-4:x.1`)。
+#: ⚠ 它**不是**直接读 USB 描述符里的 `bInterfaceNumber`: pyserial 的
+#: `list_ports_windows.py` 用正则捕获 `MI_(\d{2})` 后以 `int()` (十进制) 解析, 再格式化成
+#: `:x.<N>`。对当前板子的 interface 1 / 3 (`MI_01` / `MI_03`) 十进制与接口号一致,
+#: 但别把这条解析外推到其它值 (例如 `MI_10` 会被 pyserial 当成 10 而非 0x10)。
 _LOCATION_IFACE_RE = re.compile(r":x\.(\d+)$")
 
 
@@ -67,7 +70,11 @@ def _iface_from_sysfs(device: str, root: str = "/sys/class/tty") -> Optional[int
 
 
 def _iface_from_location(location: Optional[str]) -> Optional[int]:
-    """解析 pyserial `ListPortInfo.location` 的 `:x.<N>` 后缀 (Windows, 十进制)。"""
+    """解析 pyserial `ListPortInfo.location` 的 `:x.<N>` 后缀 (Windows)。
+
+    `N` 是 pyserial 对 `MI_xx` 数字做十进制 `int()` 后的结果; 对当前板子的
+    interface 1 / 3 (`MI_01` / `MI_03`) 与接口号一致, 详见 `_LOCATION_IFACE_RE` 注释。
+    """
     if not isinstance(location, str):
         return None
     m = _LOCATION_IFACE_RE.search(location.strip())
@@ -140,12 +147,25 @@ def _windows_port_interfaces(vid: int = _CDC_VID, pid: int = _CDC_PID) -> dict[s
     return result
 
 
+def _normalize_com_name(device: str) -> str:
+    """规范化 Windows COM 名: 去空白并剥掉可选的 `\\\\.\\` 前缀后大写。"""
+    name = device.strip()
+    if name.startswith("\\\\.\\"):
+        name = name[4:]
+    return name.upper()
+
+
 def usb_interface_number(port: object) -> Optional[int]:
     """探测一个串口对应的 USB 接口号 (`bInterfaceNumber`)。
 
     `port`: `ListPortInfo` 样对象 (有 `.device` / `.location`) 或设备字符串。
-    Linux 读 sysfs; Windows 查注册表 `PortName -> COM` 映射 (按 COM 名大小写不敏感匹配),
-    查不到再解析 `.location` 的 `:x.<N>` 后缀; 其它平台返回 None。
+    Linux 读 sysfs; Windows 查注册表 `PortName -> COM` 映射 (按 COM 名大小写不敏感匹配,
+    接受 `COM5` / `\\\\.\\COM5` 两种写法), 查不到再解析 `.location` 的 `:x.<N>` 后缀;
+    其它平台返回 None。
+
+    ⚠ 本函数是**通用** helper: 不校验 VID/PID, 只要路径/注册表能给出口号就返回。
+    调用方若只关心本仓库板子, 必须先按 `VID:PID = 1D50:606F` 过滤
+    (`find_cdc_port()` 已经这么做)。
     """
     if hasattr(port, "device") or hasattr(port, "location"):
         device = getattr(port, "device", None)
@@ -168,9 +188,9 @@ def usb_interface_number(port: object) -> Optional[int]:
                 mapping = _windows_port_interfaces()
             except Exception:  # noqa: BLE001 - 注册表不可读时回退 location
                 mapping = {}
-            com = device.strip().upper()
+            com = _normalize_com_name(device)
             for name, iface in mapping.items():
-                if isinstance(name, str) and name.strip().upper() == com:
+                if isinstance(name, str) and _normalize_com_name(name) == com:
                     return iface
         return _iface_from_location(location)
     return None
@@ -214,6 +234,44 @@ _WRITE_TIMEOUT_S = 0.5
 _READ_CHUNK_MAX = 4096
 
 
+def _find_cdc_port_with_reason() -> Tuple[Optional[str], str]:
+    """同 :func:`find_cdc_port`, 额外返回失败原因 (成功为 `"ok"`)。
+
+    失败原因码:
+
+    * `"no_pyserial"`: 无 pyserial 或 `comports()` 抛异常;
+    * `"no_board"`: 枚举正常, 但没有任何 `1D50:606F` 候选;
+    * `"ambiguous"`: 有候选, 但无法唯一定位 interface 1 (没有 interface 1、
+      多个 interface 1 (同机多块板)、多个接口未知、已知/未知混杂, 或接口探测异常)。
+
+    仅供 :func:`find_cdc_port` 和 `Arm.connect()` 用: 后者据此区分"没插板"和
+    "有板但选不准", 给出不误导的错误文案。
+    """
+    try:
+        from serial.tools import list_ports
+        ports = list_ports.comports()
+    except Exception:  # noqa: BLE001 - 无 pyserial / 枚举失败
+        return None, "no_pyserial"
+    candidates = [p for p in ports
+                  if getattr(p, "vid", None) == _CDC_VID
+                  and getattr(p, "pid", None) == _CDC_PID]
+    if not candidates:
+        return None, "no_board"
+    try:
+        ifaces = [usb_interface_number(p) for p in candidates]
+    except Exception:  # noqa: BLE001 - 接口探测失败: 不分青红皂白, 不猜
+        return None, "ambiguous"
+    if any(i is None for i in ifaces):
+        # 仅"唯一候选且接口未知"才沿用旧行为; 混杂/多个未知都不能区分.
+        if len(candidates) == 1:
+            return candidates[0].device, "ok"
+        return None, "ambiguous"
+    arm = [p for p, i in zip(candidates, ifaces) if i == 1]
+    if len(arm) == 1:
+        return arm[0].device, "ok"
+    return None, "ambiguous"
+
+
 def find_cdc_port() -> Optional[str]:
     """自动发现板子 CDC 的**臂口** (USB interface 1)。
 
@@ -230,29 +288,7 @@ def find_cdc_port() -> Optional[str]:
 
     pyserial 缺失或 `comports()` 抛异常时返回 `None` (不抛)。
     """
-    try:
-        from serial.tools import list_ports
-        ports = list_ports.comports()
-    except Exception:  # noqa: BLE001 - 无 pyserial / 枚举失败: 按"未找到"处理
-        return None
-    candidates = [p for p in ports
-                  if getattr(p, "vid", None) == _CDC_VID
-                  and getattr(p, "pid", None) == _CDC_PID]
-    if not candidates:
-        return None
-    try:
-        ifaces = [usb_interface_number(p) for p in candidates]
-    except Exception:  # noqa: BLE001 - 接口探测失败: 不分青红皂白, 不猜
-        return None
-    if any(i is None for i in ifaces):
-        # 仅"唯一候选且接口未知"才沿用旧行为; 混杂/多个未知都不能区分.
-        if len(candidates) == 1:
-            return candidates[0].device
-        return None
-    arm = [p for p, i in zip(candidates, ifaces) if i == 1]
-    if len(arm) == 1:
-        return arm[0].device
-    return None
+    return _find_cdc_port_with_reason()[0]
 
 
 #: **进程内**端口登记表: `port -> 持有者的弱引用`。

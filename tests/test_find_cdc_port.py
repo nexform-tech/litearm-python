@@ -6,7 +6,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from litearm import Arm, find_cdc_port
+from litearm import Arm, TransportError, find_cdc_port
 from litearm import transport as tr
 
 _VID = 0x1D50
@@ -155,8 +155,8 @@ def test_explicit_port_connect_does_not_call_discovery(monkeypatch):
     from litearm.testing import FakeTransport
 
     def boom():
-        raise AssertionError("find_cdc_port must not be called with explicit port")
-    monkeypatch.setattr(arm_mod, "find_cdc_port", boom)
+        raise AssertionError("discovery must not be called with explicit port")
+    monkeypatch.setattr(arm_mod, "_find_cdc_port_with_reason", boom)
     seen = []
     arm = Arm(transport_factory=lambda p: seen.append(p) or FakeTransport())
     arm.connect("/dev/ttyACM7")
@@ -164,3 +164,48 @@ def test_explicit_port_connect_does_not_call_discovery(monkeypatch):
         assert seen == ["/dev/ttyACM7"]
     finally:
         arm.close()
+
+
+class TestConnectDiscoveryError:
+    def test_no_board_error_names_missing_device_and_port_override(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports, [])
+        with pytest.raises(TransportError) as ei:
+            Arm().connect()
+        msg = str(ei.value)
+        assert "未找到 STM32 CDC 设备" in msg
+        assert "port=" in msg and "--port" in msg
+
+    def test_ambiguous_multiple_boards_error_is_not_not_found(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports,
+                     [_port("/dev/ttyACM0"), _port("/dev/ttyACM1")])
+        _patch_ifaces(monkeypatch, {"/dev/ttyACM0": 1, "/dev/ttyACM1": 1})
+        with pytest.raises(TransportError) as ei:
+            Arm().connect()
+        msg = str(ei.value)
+        assert "无法唯一定位臂口 (interface 1)" in msg
+        assert "多块板" in msg
+        assert "未找到" not in msg
+        assert "port=" in msg and "--port" in msg
+
+    def test_only_gripper_interface_is_reported_as_ambiguous(
+            self, monkeypatch, fake_list_ports):
+        _patch_ports(monkeypatch, fake_list_ports, [_port("/dev/ttyACM0")])
+        _patch_ifaces(monkeypatch, {"/dev/ttyACM0": 3})
+        with pytest.raises(TransportError) as ei:
+            Arm().connect()
+        msg = str(ei.value)
+        assert "无法唯一定位臂口 (interface 1)" in msg
+        assert "未找到" not in msg
+
+    def test_pyserial_unavailable_reports_enumeration_failure(
+            self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "serial", None)
+        monkeypatch.setitem(sys.modules, "serial.tools", None)
+        monkeypatch.setitem(sys.modules, "serial.tools.list_ports", None)
+        with pytest.raises(TransportError) as ei:
+            Arm().connect()
+        msg = str(ei.value)
+        assert "无法枚举串口" in msg
+        assert "port=" in msg and "--port" in msg

@@ -43,7 +43,7 @@ only then suspect the cabling.
 | Cause | How to confirm |
 | --- | --- |
 | No device found — not plugged in, no driver, not `1d50:606f` | Check `lsusb`; call `litearm.find_cdc_port()` on its own and see what it returns |
-| Two `1d50:606f` ports / more than one board — auto-discovery will not guess | Run `litearm.find_cdc_port()` on its own: it returns `None` when it cannot isolate a single arm port. On dual-entry firmware the arm port is interface 1 (`...&MI_01`) and the gripper/slcan port interface 3 (`...&MI_03`) |
+| More than one `1d50:606f` board (or port interfaces undetectable) — auto-discovery cannot isolate a single arm port and will not guess | A single dual-entry board is fine: the arm port is interface 1 (`...&MI_01`) and the gripper/slcan port interface 3 (`...&MI_03`). Run `litearm.find_cdc_port()` on its own: it returns `None` only when it cannot isolate a single interface-1 port (e.g. several boards plugged in) |
 | Port already held — another process or session is still open | On Linux, `fuser /dev/ttyACM0`; on Windows, port exclusivity is enforced by the OS, so if you cannot grab it you cannot open it |
 | Firmware too old (below 1.5.0) or non-conforming name | Read the `FirmwareMismatchError` message — it quotes the version string it actually saw |
 

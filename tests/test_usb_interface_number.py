@@ -65,7 +65,9 @@ class TestLocation:
     @pytest.mark.parametrize("loc, expected", [
         ("1-4:x.1", 1),
         ("1-4:x.3", 3),
-        ("0-1.2:x.10", 10),   # pyserial formats bInterfaceNumber in decimal
+        # pyserial parses int(MI_xx) base-10 (MI_10 -> 10); for MI_01/MI_03
+        # (1/3) that matches the interface number on current hardware.
+        ("0-1.2:x.10", 10),
     ])
     def test_valid(self, loc, expected):
         assert _iface_from_location(loc) == expected
@@ -88,7 +90,9 @@ class TestWindows:
                             lambda: {"COM5": 1, "COM6": 3})
         assert usb_interface_number(SimpleNamespace(device="COM6", location=None)) == 3
         assert usb_interface_number(SimpleNamespace(device="com6", location=None)) == 3
+        assert usb_interface_number(SimpleNamespace(device="\\\\.\\COM6", location=None)) == 3
         assert usb_interface_number("COM5") == 1
+        assert usb_interface_number("\\\\.\\com5") == 1
 
     def test_location_fallback_when_only_location(self, win, monkeypatch):
         monkeypatch.setattr(tr, "_windows_port_interfaces",

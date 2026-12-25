@@ -40,7 +40,7 @@
 | 原因 | 怎么确认 |
 | --- | --- |
 | 没找到设备——没插好、驱动没装、不是 `1d50:606f` | `lsusb` 看有没有；单独调一次 `litearm.find_cdc_port()` 看返回什么 |
-| 两个 `1d50:606f` 口 / 同机多块板——自动发现不猜 | 单独调一次 `litearm.find_cdc_port()`：无法唯一定位到臂口时它返回 `None`。双入口固件的臂口是 interface 1（`...&MI_01`），夹爪/slcan 口是 interface 3（`...&MI_03`） |
+| 同机插了多块 `1d50:606f` 板（或接口号探测不到）——自动发现无法唯一定位单个臂口，不会乱猜 | 单块双入口板可正常选中：臂口是 interface 1（`...&MI_01`），夹爪/slcan 口是 interface 3（`...&MI_03`）。单独调一次 `litearm.find_cdc_port()`：只有在无法唯一定位单个 interface 1 口时（例如同机多块板）才返回 `None` |
 | 端口被占用——另一个进程或会话还开着 | Linux 用 `fuser /dev/ttyACM0`；Windows 的端口独占由系统强制，抢不到就是打不开 |
 | 固件太旧（低于 1.5.0）或命名不符约定 | 直接看 `FirmwareMismatchError` 的文案，它会把读到的版本串原样带出来 |
 
