@@ -336,6 +336,19 @@ ERR_TEXT = {
     (0x10, 0x07): "部分轴 CMODE 补写预算耗尽仍未进 MIT —— **重发无用**, 须现场排查 "
                   "(该状态下不使能: 位置/速度模式的轴收到 MIT 帧不执行, "
                   "使能等于让它失力下垂)",
+    (0x10, 0x09): "电机 RID_PMAX/VMAX/TMAX 与 active motor caps 的 mit_* 不一致 —— "
+                  "**重发无用**; 用 CMD_GET_MOTOR_CHECK (0x1D) 查看具体关节/寄存器/"
+                  "期望值/实际值, 修正 motor caps 或电机寄存器后重新使能",
+    (0x10, 0x0A): "可重试 —— Enable 前 RID 回读窗口耗尽仍未确认 (电机未应答/掉线); "
+                  "重发会重新校验",
+    # ---- 0x09 SET_MOTOR_CAPS ----
+    (0x09, 0x01): "载荷长度不足 (需 140 字节: 35×f32 LE)",
+    (0x09, 0x02): "数值/不变量非法, 或与当前参数冲突 (active caps 未修改)",
+    (0x09, 0x04): "武装中 (enabled / enable_pending 在途) —— 须先失能",
+    (0x09, 0x05): "忙 —— 标零 / 参数保存 / Enable 前 RID 校验进行中",
+    # ---- 0x0A GET_MOTOR_CAPS / 0x1D GET_MOTOR_CHECK ----
+    (0x0A, 0x01): "载荷必须为空 (本命令不吃参数)",
+    (0x1D, 0x01): "载荷必须为空 (本命令不吃参数)",
 
     # ---- 0x15 ENTER_DFU（SDK 里唯一的终端态操作: 进 ROM bootloader）----
     (0x15, 0x01): "载荷必须为空 (本命令不吃参数)",
@@ -541,15 +554,17 @@ def err_reason(cmd: int, code: int) -> str:
 #:   | code | 固件原注释 | 出处 | 该重试吗 |
 #:   |---|---|---|---|
 #:   | `0x03` | "可重试 (反馈未齐 / CMODE 首写…重发即可)" | `control_api.h:123-128` | **是** |
+#:   | `0x0A` | "可重试 (Enable 前 RID 回读窗口耗尽仍未确认)" | `control_api.h` | **是** |
 #:   | `0x06` | "锁存须先 reset (EMERGENCY/joint_fault)" | 同上 | 否 |
 #:   | `0x07` | "部分轴 CMODE 补写预算耗尽仍未进 MIT —— **重发无用**, 须现场排查" | 同上 | 否 |
+#:   | `0x09` | "电机 RID 与 active motor caps 不一致 —— 重发无用" | 同上 | 否 |
 #:   | `0x00` | 固件没有这条命令 (`default` 分支) | `usb_cmd.c` | 否 |
 #:
 #:   黑名单写法 ("除 `0x06` 外都重试") 会让 `0x07` 与 `0x00` 各自白耗 **3.3 秒** ——
 #:   与 `0x06` 是同一类浪费, 且 `0x00` 那一档白白把
 #:   :class:`UnsupportedByFirmwareError` ("固件太旧") 的判定推迟 **3.3 秒**。
 #:   白名单对**将来新增的码**也 fail-fast 且不静默 (异常里带着原始码)。
-ENABLE_RETRYABLE_CODES = frozenset({0x03})
+ENABLE_RETRYABLE_CODES = frozenset({0x03, 0x0A})
 
 
 # ── 跨线错误（原住在 litearm-server）───────────────────────────────────────
@@ -600,9 +615,11 @@ class ErrorText:
 CMD_NAMES = {
     0x01: "MOVE_J", 0x02: "MOVE_P", 0x03: "MOVE_JS", 0x04: "MOVE_MIT",
     0x05: "MOVE_MIT_ALL", 0x06: "ZERO_G", 0x07: "MOVE_J_SYNC",
-    0x08: "JOINT_FOLLOW", 0x10: "ENABLE", 0x11: "DISABLE",
+    0x08: "JOINT_FOLLOW", 0x09: "SET_MOTOR_CAPS", 0x0A: "GET_MOTOR_CAPS",
+    0x10: "ENABLE", 0x11: "DISABLE",
     0x12: "EMERGENCY_STOP", 0x13: "CLEAR_FAULTS", 0x14: "RESET",
-    0x0C: "MOTOR_ZERO", 0x15: "ENTER_DFU", 0x20: "SET_MOTION_MODE",
+    0x0C: "MOTOR_ZERO", 0x15: "ENTER_DFU", 0x1D: "GET_MOTOR_CHECK",
+    0x20: "SET_MOTION_MODE",
     0x21: "SET_SPEED_PERCENT",
     0x22: "SET_JOINT_PARAM", 0x23: "SET_JOINT_LIMITS", 0x24: "GET_JOINT_PARAM",
     0x25: "PARAM_SAVE", 0x26: "SET_FF_VEC", 0x27: "SET_FF_FLAGS",
@@ -794,6 +811,36 @@ _OVERRIDES = {
     (0x3F, 0x04): {
         "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
         "en-US": ("armed — must be disabled first", "call disable() first"),
+    },
+    (0x10, 0x09): {
+        "zh-CN": ("电机 RID_PMAX/VMAX/TMAX 与 active motor caps 不一致 —— 重发无用",
+                  "用 CMD_GET_MOTOR_CHECK (0x1D) 查看具体差异；修正后重新使能"),
+        "en-US": ("motor RID_PMAX/VMAX/TMAX mismatch active motor caps — do not retry",
+                  "use CMD_GET_MOTOR_CHECK (0x1D) to inspect the diff; fix and enable again"),
+    },
+    (0x10, 0x0A): {
+        "zh-CN": ("Enable 前 RID 回读窗口耗尽仍未确认 —— 可重试",
+                  "重新调用 enable()（会重新校验）"),
+        "en-US": ("pre-enable RID read-back window expired unconfirmed — retryable",
+                  "retry enable() to run the check again"),
+    },
+    (0x09, 0x02): {
+        "zh-CN": ("motor caps 数值/不变量非法，或与当前参数冲突（active caps 未修改）",
+                  "检查 7 轴 5 组 caps 值与当前限位/参数后重试"),
+        "en-US": ("invalid motor caps values/invariants, or conflict with current params",
+                  "check the 7x5 cap values and current limits/params, then retry"),
+    },
+    (0x09, 0x04): {
+        "zh-CN": ("须先失能 —— 武装中（enabled / enable_pending）不能改 motor caps",
+                  "先 disable() 再设置 motor caps"),
+        "en-US": ("must disable first — cannot change motor caps while armed",
+                  "call disable() before setting motor caps"),
+    },
+    (0x09, 0x05): {
+        "zh-CN": ("忙 —— 标零 / 参数保存 / Enable 校验进行中",
+                  "等待当前操作结束后重试"),
+        "en-US": ("busy — motor zeroing, parameter save, or enable check in progress",
+                  "wait for the current operation to finish, then retry"),
     },
 }
 
