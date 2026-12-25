@@ -215,13 +215,43 @@ _READ_CHUNK_MAX = 4096
 
 
 def find_cdc_port() -> Optional[str]:
+    """自动发现板子 CDC 的**臂口** (USB interface 1)。
+
+    候选是 pyserial 枚举到的 `VID:PID = 1D50:606F` 端口, 再按
+    :func:`usb_interface_number` 过滤 `bInterfaceNumber == 1` (夹爪口是
+    interface 3, **绝不**能被自动选中):
+
+    * 恰好一个 interface 1 候选 ⇒ 返回它;
+    * 所有候选都拿不到接口号 (旧驱动/受限平台) 且候选恰 1 个 ⇒ 返回它
+      (兼容旧的单端口行为);
+    * 其余情况一律返回 `None`: 0 个候选、没有 interface 1、多个 interface 1
+      (同机多块板)、多个接口未知、或已知/未知混杂 —— **绝不猜**。宁可让调用方
+      用显式 `port` 指定, 也不能静默连错板子或连到夹爪口。
+
+    pyserial 缺失或 `comports()` 抛异常时返回 `None` (不抛)。
+    """
     try:
         from serial.tools import list_ports
-    except Exception:
+        ports = list_ports.comports()
+    except Exception:  # noqa: BLE001 - 无 pyserial / 枚举失败: 按"未找到"处理
         return None
-    for p in list_ports.comports():
-        if p.vid == _CDC_VID and p.pid == _CDC_PID:
-            return p.device
+    candidates = [p for p in ports
+                  if getattr(p, "vid", None) == _CDC_VID
+                  and getattr(p, "pid", None) == _CDC_PID]
+    if not candidates:
+        return None
+    try:
+        ifaces = [usb_interface_number(p) for p in candidates]
+    except Exception:  # noqa: BLE001 - 接口探测失败: 不分青红皂白, 不猜
+        return None
+    if any(i is None for i in ifaces):
+        # 仅"唯一候选且接口未知"才沿用旧行为; 混杂/多个未知都不能区分.
+        if len(candidates) == 1:
+            return candidates[0].device
+        return None
+    arm = [p for p, i in zip(candidates, ifaces) if i == 1]
+    if len(arm) == 1:
+        return arm[0].device
     return None
 
 
