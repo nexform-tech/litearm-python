@@ -232,9 +232,10 @@ ERR_TEXT = {
     (0x02, 0x02): "位姿含非有限值, 或 sp 越界 (0..1 小数倍率)",
     (0x02, 0x03): "⚠ **二义码, 两处发射点语义不同**: ① dispatch 的「未使能 / "
                   "EMERGENCY 锁存」(usb_cmd.c, 有 enabled 前置) ② **后台 IK 失败** —— "
-                  "原注释「不可达 / 解非法」(kin_runner.c, 该处**没有** enabled 前置, "
-                  "到达它时臂本来是使能的)。上位机**无法**从本码区分两者, "
-                  "只能按「这条 move_p 没成立」处置 (不要据此判失能)",
+                  "「不可达 / 解非法 / **解跳变 > CART_MAX_IK_STEP(0.35 rad)**」"
+                  "(kin_runner.c, 该处**没有** enabled 前置, 到达它时臂本来是使能的)。"
+                  "上位机**无法**从本码区分两者, 只能按「这条 move_p 没成立」处置 "
+                  "(不要据此判失能)",
     (0x02, 0x04): "零重力(拖动示教)进行中",
     (0x02, 0x05): "IK 后台通道忙 (已有一次后台求解在途)",
     (0x02, 0x06): "掉线刚性持位锁存 (drop_hold) 中 —— 受理过的 move_p 的**迟到终态应答** "
@@ -308,12 +309,12 @@ ERR_TEXT = {
                   "(退出 on=0 幂等, 未使能也收)",
 
     # ---- 0x0C MOTOR_ZERO（电机编码器零点标定; 延迟 ACK ~2.2s, 不可逆）----
-    (0x0C, 0x00): "固件没有 CMD_MOTOR_ZERO 0x0C（老固件; 需 ≥1.14.0）",
     (0x0C, 0x01): "载荷长度不足（需 1 字节 axis_mask）",
     (0x0C, 0x02): "axis_mask 非法（0 或含本机型不存在的轴）",
     (0x0C, 0x03): "标零/参数保存正在执行，稍后重试",
     (0x0C, 0x04): "须先失能（enabled 或 enable_pending）",
-    (0x0C, 0x05): "急停/关节故障/CMODE 校验失败/0xAA 超时/被安全事件中止",
+    (0x0C, 0x05): "急停/掉线锁存 (drop_hold)/关节故障/CMODE 校验失败/0xAA 超时/"
+                  "被安全事件中止 (含非选中轴 joint_fault、选中轴非限位原因故障)",
     (0x0C, 0x06): "零点不在该轴软限位 [q_min, q_max] 内",
 
     # ---- 0x2A HOME（回零位舒展姿; 内部复用 ctrl_accept_move_j）----
@@ -383,7 +384,8 @@ ERR_TEXT = {
     (0x23, 0x01): "载荷长度不足 (需 9 字节: idx + q_min + q_max)",
     (0x23, 0x02): "数值非法 (NaN / ±Inf, 或钳到 ±PMAX 后 q_min>=q_max)、idx 越界, "
                   "或**新限位关不住当前反馈位** ([P2-12] 当前位守卫, 失能态也生效)。"
-                  "1.14.3 起**放宽是允许的** (边界钳到本关节 ±PMAX); "
+                  "1.14.1 起**放宽是允许的** (1.14.2 起边界钳到本关节 ±PMAX, 且仅 RAM 生效, "
+                  "flash 载入会钳回默认范围); "
                   "更老固件才是『只许收窄』 (放宽请求回 ACK 但值不变)",
     (0x23, 0x03): "新限位关不住在途目标 —— 武装中且该轴的当前参考/在途轨迹目标落在"
                   "新区间之外; **笛卡尔在途 (state != IDLE) 或同步轨迹在途时一律回本码** "
@@ -453,7 +455,7 @@ ERR_TEXT = {
     (0x2B, 0x02): "item 越界 (合法集 = 1..11、15..31; 12..14 已删并显式拒绝)",
     (0x2C, 0x01): "载荷长度不足 (需 2 字节: item + sub)",
     (0x2C, 0x02): "item 越界 (合法集 = 1..9、11、17、18、32..34; item 9 = ff_mask 只读; "
-                  "item 10、12..16、19..31 已删/保留并显式拒绝)",
+                  "item 10、12..16、19..31 已删/保留并显式拒绝; item 32..34 的 sub 必须为 0)",
     (0x31, 0x01): "载荷长度不足 (需 1 字节: preset)",
     (0x31, 0x02): "preset 非法 (须 0..2)",
     # ⚠ [2026-10-10 同步] `0x31` 的这两个码**原是合并的** —— 固件 `usb_cmd.c` 的
@@ -497,6 +499,7 @@ ERR_CODE_TEXT = {
     0x05: "忙 —— 通道被占或参数保存中, 稍后重试",
     0x06: "锁存 —— 须先 reset / clear_faults",
     0x07: "掩码不符, 或 CMODE 补写预算耗尽 (重发无用)",
+    0x08: "未激活（未授权）—— 请先激活设备",
 }
 
 
@@ -614,6 +617,7 @@ CMD_NAMES = {
     0x3B: "MOVE_C", 0x3C: "CART_BEGIN", 0x3D: "CART_ADD", 0x3E: "CART_RUN",
     0x3F: "ACTIVATE", 0x40: "GET_STATUS", 0x41: "GET_FIRMWARE",
     0x42: "GET_IK", 0x43: "GET_TCP", 0x49: "KIN_BENCH",
+    0x0D: "SET_JOINT_MOTION", 0x0E: "GET_JOINT_MOTION", 0x51: "GET_FAULT",
 }
 
 _CODE_TEXT = {
@@ -626,6 +630,10 @@ _CODE_TEXT = {
         0x05: "忙，稍后重试",
         0x06: "掉线刚性持位锁存中",
         0x07: "掩码不符或补写预算耗尽",
+        # 0x08 目前只由 ENABLE(0x10) 发出（固件 `ctrl_enable()` 的第一条判据
+        # 就是 `!license_is_activated()`）。不登记的话，`describe()` 会把它说成
+        # "未登记的错误码" —— 详见 `ERR_TEXT[(0x10, 0x08)]`。
+        0x08: "未激活（未授权）—— 请先激活设备",
     },
     "en-US": {
         0x00: "command not implemented by firmware",
@@ -636,32 +644,158 @@ _CODE_TEXT = {
         0x05: "busy, retry later",
         0x06: "latched: dropout rigid hold",
         0x07: "mask mismatch or retry budget exhausted",
+        0x08: "not activated (unauthorized) — activate the device first",
     },
 }
 
 _CMD_ACTION = {
     "zh-CN": {
-        0x01: "检查载荷长度", 0x02: "检查参数取值", 0x03: "先使能；若已锁存则 reset",
+        0x00: "升级固件后再试", 0x01: "检查载荷长度", 0x02: "检查参数取值",
+        0x03: "先使能；若已锁存则 reset",
         0x04: "退出零重力或等待当前运动结束", 0x05: "稍后重试",
         0x06: "检查 CAN 线后 reset", 0x07: "现场排查驱动",
+        0x08: "到「激活」页读取授权记录并提交激活",
     },
     "en-US": {
-        0x01: "check payload length", 0x02: "check parameter values",
+        0x00: "upgrade firmware and retry", 0x01: "check payload length",
+        0x02: "check parameter values",
         0x03: "enable first; if latched, reset", 0x04: "leave zero-G or wait for motion to end",
         0x05: "retry later", 0x06: "check CAN cable, then reset",
         0x07: "inspect the drive on site",
+        0x08: "activate the device on the Activation page",
     },
 }
 
-#: 模板表达不了的少数二元组（二义码 / 特殊语义）。
+#: 模板表达不了的二元组（二义码 / 特殊语义）：`(cmd, code) -> 标题+动作`。
+#: `_CODE_TEXT` 只按 code 分档；同一个 0x03/0x04/0x05/0x06 在不同命令上语义不同
+#: （例如 0x10 的 0x03 是“可重试”、0x0C 的 0x05 是“标零失败且不可重试”），
+#: 凡通用档会说反的都在这里逐条覆盖。未收录的二元组仍落回通用档。
 _OVERRIDES = {
     (0x02, 0x03): {
-        "zh-CN": "后台 IK 失败，或未使能 —— 固件无法区分这两者",
-        "en-US": "background IK failed, or not enabled — firmware cannot distinguish",
+        "zh-CN": ("后台 IK 无解/解跳变(>0.35 rad)，或未使能/EMERGENCY 锁存 —— 固件无法区分这两者",
+                  "检查目标可达性与关节跨度；未使能则先 enable()，EMERGENCY 锁存则先 reset()"),
+        "en-US": ("background IK failed or jumped >0.35 rad, or not enabled/EMERGENCY latched — "
+                  "firmware cannot distinguish",
+                  "check reachability and joint-space distance; enable() or reset() as needed"),
+    },
+    (0x0C, 0x03): {
+        "zh-CN": ("标零或参数保存进行中", "等待当前标零/保存完成后再试"),
+        "en-US": ("motor zeroing or parameter save in progress",
+                  "wait for the current operation to finish"),
+    },
+    (0x0C, 0x04): {
+        "zh-CN": ("须先失能", "先托住臂再调用 disable()"),
+        "en-US": ("must be disabled first", "support the arm, then call disable()"),
+    },
+    (0x0C, 0x05): {
+        "zh-CN": ("标零失败或中止（急停/故障/CMODE/0xAA 超时/掉线锁存等）",
+                  "排查故障并 reset()；不要自动重试（零点不可逆）"),
+        "en-US": ("zeroing failed or aborted (E-stop/fault/CMODE/0xAA timeout/drop-hold)",
+                  "resolve the fault and reset(); do NOT retry automatically (irreversible)"),
+    },
+    (0x0C, 0x06): {
+        "zh-CN": ("零点不在该轴软限位 [q_min, q_max] 内",
+                  "调整软限位或姿态，使 0 落在区间内"),
+        "en-US": ("zero is outside the axis soft limit [q_min, q_max]",
+                  "adjust soft limits or pose so that 0 lies inside the range"),
+    },
+    (0x10, 0x03): {
+        "zh-CN": ("可重试：反馈未齐 / CMODE 首写或校验中", "稍后重发 enable()"),
+        "en-US": ("retryable: feedback pending / CMODE write or verify in progress",
+                  "call enable() again shortly"),
+    },
+    (0x10, 0x06): {
+        "zh-CN": ("锁存：EMERGENCY 或关节故障 —— 须先 reset",
+                  "排查故障后 reset()，再 enable()"),
+        "en-US": ("latched: EMERGENCY or joint fault — reset required first",
+                  "inspect the fault, reset(), then enable()"),
+    },
+    (0x10, 0x07): {
+        "zh-CN": ("部分轴 CMODE 补写预算耗尽，仍未进入 MIT",
+                  "重发无用；现场检查电机/驱动与 CAN"),
+        "en-US": ("CMODE retry budget exhausted on some axes; not in MIT mode",
+                  "do not retry; inspect the motor/drive and CAN on site"),
+    },
+    (0x15, 0x02): {
+        "zh-CN": ("ROM bootloader 向量表无效", "检查固件镜像与烧录方式"),
+        "en-US": ("ROM bootloader vector table is invalid",
+                  "check the firmware image and flashing method"),
+    },
+    (0x15, 0x03): {
+        "zh-CN": ("使能中或使能在途，不能进入 DFU", "先 disable() 并确认空闲"),
+        "en-US": ("enabled or enable pending — cannot enter DFU",
+                  "disable() first and confirm the arm is idle"),
+    },
+    (0x23, 0x03): {
+        "zh-CN": ("新限位关不住在途目标", "等待当前运动结束或先停止，再改限位"),
+        "en-US": ("new limits do not contain the in-flight target",
+                  "wait for motion to end or stop it before changing limits"),
     },
     (0x25, 0x03): {
-        "zh-CN": "参数异步保存失败（掉电或写 Flash 出错）",
-        "en-US": "asynchronous parameter save failed (power loss or flash error)",
+        "zh-CN": ("参数异步保存失败（掉电或写 Flash 出错）",
+                  "检查供电/USB 后重试 save_params()"),
+        "en-US": ("asynchronous parameter save failed (power loss or flash error)",
+                  "check power/USB, then retry save_params()"),
+    },
+    (0x25, 0x04): {
+        "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("armed — must be disabled first", "call disable() first"),
+    },
+    (0x26, 0x04): {
+        "zh-CN": ("[hyy 分支] 武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("[hyy branch] armed — must be disabled first", "call disable() first"),
+    },
+    (0x28, 0x04): {
+        "zh-CN": ("[hyy 分支] 武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("[hyy branch] armed — must be disabled first", "call disable() first"),
+    },
+    (0x2D, 0x02): {
+        "zh-CN": ("请求拍数超过容量 LOG_MAX_SAMPLES=2400", "减小 n_ticks"),
+        "en-US": ("requested ticks exceed LOG_MAX_SAMPLES=2400", "reduce n_ticks"),
+    },
+    (0x30, 0x02): {
+        "zh-CN": ("body_idx 越界或模型数值非法", "检查 body_idx 与 10 个参数"),
+        "en-US": ("bad body_idx or invalid model values", "check body_idx and the 10 values"),
+    },
+    (0x32, 0x02): {
+        "zh-CN": ("dyn_model_commit 失败（数值非法/零模型）", "检查已暂存的模型参数"),
+        "en-US": ("dyn_model_commit failed (invalid/zero model)", "check the staged model values"),
+    },
+    (0x32, 0x04): {
+        "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("armed — must be disabled first", "call disable() first"),
+    },
+    (0x32, 0x07): {
+        "zh-CN": ("模型掩码不符（staged_mask != expected_mask）",
+                  "先查 arm.model.status()，再按实际掩码提交"),
+        "en-US": ("model mask mismatch (staged_mask != expected_mask)",
+                  "check arm.model.status() and commit with the actual mask"),
+    },
+    (0x33, 0x02): {
+        "zh-CN": ("jm staging 失败（数值非法）", "检查 jm 的 7 个值"),
+        "en-US": ("jm staging failed (invalid values)", "check the 7 jm values"),
+    },
+    (0x36, 0x03): {
+        "zh-CN": ("flash 失效化失败，恢复出厂未生效", "检查 flash 状态后重试"),
+        "en-US": ("flash invalidation failed; factory reset not applied", "check flash and retry"),
+    },
+    (0x36, 0x04): {
+        "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("armed — must be disabled first", "call disable() first"),
+    },
+    (0x37, 0x04): {
+        "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("armed — must be disabled first", "call disable() first"),
+    },
+    (0x3F, 0x02): {
+        "zh-CN": ("激活被拒（聚合档）：回读 0x2F 才能定性",
+                  "调用 license() 查 state；若已激活则视为成功，勿盲目重试"),
+        "en-US": ("activation rejected (aggregate code): read back 0x2F to classify",
+                  "check license().activated; treat as success if already activated"),
+    },
+    (0x3F, 0x04): {
+        "zh-CN": ("武装中 —— 须先失能", "先 disable()"),
+        "en-US": ("armed — must be disabled first", "call disable() first"),
     },
     (0x25, 0x06): {
         "zh-CN": "夹爪串口 (SLCAN) 正占用总线，参数未写 Flash —— 先关闭夹爪串口"
@@ -770,8 +904,8 @@ def fault_code(reason: int) -> str:
 def describe(cmd: int, code: int, locale=None) -> ErrorText:
     """把固件 `(cmd, code)` 渲染成码 + 标题 + 动作。
 
-    模板优先；`_OVERRIDES` 覆盖二义码。未知码同样能渲染（显示原始码），
-    **不会因为 SDK 没登记而空白**。
+    模板优先；`_OVERRIDES` 覆盖逐命令特例（二义码 / 与通用档语义不同的码）。
+    未知码同样能渲染（显示原始码），**不会因为 SDK 没登记而空白**。
     """
     loc = normalize_locale(locale)
     cmd, code = int(cmd), int(code)
@@ -781,7 +915,8 @@ def describe(cmd: int, code: int, locale=None) -> ErrorText:
     name = CMD_NAMES.get(cmd, f"CMD 0x{cmd:02X}")
     override = _OVERRIDES.get((cmd, code))
     if override is not None:
-        return ErrorText(cc, f"{name}: {override[loc]}")
+        title, action = override[loc]
+        return ErrorText(cc, f"{name}: {title}", action=action)
     text = _CODE_TEXT[loc].get(code)
     if text is None:
         text = ("未登记的错误码" if loc == "zh-CN" else "unregistered error code")

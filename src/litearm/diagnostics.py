@@ -28,25 +28,23 @@ __all__ = ["KinBenchResult", "Diagnostics"]
 #: 固件 bench 最长窗口 KIN_BENCH_MAX_TICKS = 5s (`control_loop.c`), 留 1.6 倍余量
 KIN_BENCH_TIMEOUT = 8.0
 
-#: 固件把 KIN_BENCH 回执拆成**连续两帧**发 (`[H-9 fix 2026-09-13]`) ——
-#: 第 1 帧 = 各项耗时, 第 2 帧 = **LINK 诊断行**。
+#: 固件把 KIN_BENCH 回执拆成**连续多帧**发 (`[H-9 fix 2026-09-13]`, 1.14.4 加第 3 帧):
+#: 第 1 帧 = 各项耗时; 第 2 帧 = **LINK 诊断行**; 第 3 帧 (1.14.4+) = `LINKS` 逐轴
+#: 状态帧计数 `rxs0..rxs6`。
 #:
 #: 拆帧的理由是单帧载荷上限 255B (`USB_MAX_PAYLOAD`), 而全文实测 ~306B: 原单帧发出会
 #: 在 253B 处硬截断, **截断点恰好落在 LINK 行的 `loop_k=` 之后** ⇒ `loop_k`/`ovr`/
 #: `flt`/`cause`/`st` 一个都读不到 (`kin_runner.c:497-505` 原文)。
 #:
-#: ⚠⚠ **只收一帧必然丢掉全部链路计数, 而丢了它不会报错** —— `KinBenchResult` 的五个
-#: 便捷出口 (`crc_errors` / `reply_dropped` / `can_tx_fail` / `loop_max_kcycle` /
-#: `loop_overruns`) 全是 `link.get(key, 0)`, 拿不到就是**静默的 0**, 与"没有出错"分不开。
-#: 本包迁移时漏了这个双帧契约, 于是把固件刚修好的 H-9 盲区又引入了一次
-#: (真机实证: 回执里没有 LINK 行, `link == {}`, 五个出口全报 0)。
-_KIN_BENCH_FRAMES = 2
+#: ⚠⚠ **少收一帧就会丢掉对应计数, 而丢了它不会报错** —— 各便捷出口都是
+#: `link.get(key, 0)`, 拿不到就是**静默的 0**, 与"没有出错"分不开。
+#: 本包迁移时曾漏掉双帧契约 (真机实证: `link == {}`, 五个出口全报 0);
+#: 固件 1.14.4 又加了第 3 帧, 故这里固定收满 3 帧, 旧固件靠超时退出。
+_KIN_BENCH_FRAMES = 3
 
-#: 第 2 帧的等待窗口。**新固件它紧跟第 1 帧到; 旧固件根本不发** ⇒ 靠超时退出,
-#: 与收窄前的行为兼容 (旧工具 `tools/kin_bench.py` 同款口径: "收满两帧再拼接;
-#: 旧固件只会来一帧, 循环靠超时退出")。
-#: ⚠ 代价: 在**只发一帧的旧固件**上, 每次 `kin_bench()` 会多等这半个秒。
-#:   换来的是"新固件的链路计数真的读得到" —— 那五个数正是本命令最实用的产出。
+#: 附加帧的等待窗口。**新固件它们紧跟第 1 帧到; 旧固件不发** ⇒ 靠超时退出,
+#: 与收窄前的行为兼容 (旧固件只会来 1~2 帧, 循环靠超时退出)。
+#: ⚠ 代价: 在**旧固件**上每次 `kin_bench()` 至多多等这半个秒 (首次超时即退出循环)。
 _KIN_BENCH_MORE_S = 0.5
 
 #: 固件 `kin_bench_run` 产出的计时段名 (长名在前, 避免前缀误配)。
@@ -129,6 +127,38 @@ class KinBenchResult:
         """gs_usb 桥环满丢帧数。"""
         return self.link.get("rbd", 0)
 
+    # ---- [1.14.4] LINK 行新增的健康计数 + 第 3 帧 LINKS 逐轴计数 ----
+
+    @property
+    def reg_requests(self) -> int:
+        """寄存器请求数 (`rq`, 1.14.4+)。"""
+        return self.link.get("rq", 0)
+
+    @property
+    def reg_replies(self) -> int:
+        """合法寄存器回执总数 (`rpy`, 含 4B 0xAA 保存应答; 1.14.4+)。"""
+        return self.link.get("rpy", 0)
+
+    @property
+    def reg_rx_rejected(self) -> int:
+        """结构拒收的 8B 寄存器帧数 (`rdrop`, 1.14.4+)。"""
+        return self.link.get("rdrop", 0)
+
+    @property
+    def reg_save_aa(self) -> int:
+        """4B 0xAA 保存应答数 (`raa4`, 1.14.4+)。"""
+        return self.link.get("raa4", 0)
+
+    @property
+    def cmode_unseen(self) -> int:
+        """CMODE 未回读次数 (`cmu`, 1.14.4+)。"""
+        return self.link.get("cmu", 0)
+
+    @property
+    def rx_status_counts(self) -> Tuple[int, ...]:
+        """逐轴合法状态帧计数 (`rxs0..rxs6`, 1.14.4+ 第 3 帧); 缺失时为全 0。"""
+        return tuple(self.link.get(f"rxs{i}", 0) for i in range(7))
+
 
 def parse_kin_bench(text: str) -> KinBenchResult:
     """解析固件 KIN_BENCH 文本; 空文本视为异常回执。"""
@@ -139,6 +169,10 @@ def parse_kin_bench(text: str) -> KinBenchResult:
     for line in text.splitlines():
         line = line.strip()
         if not line:
+            continue
+        if line.startswith("LINKS"):
+            for k, v in _KV_RE.findall(line[len("LINKS"):]):
+                link[k] = int(v)
             continue
         if line.startswith("LINK"):
             body = line[len("LINK"):]
@@ -171,9 +205,10 @@ class Diagnostics:
         固件侧最长窗口 5s (期间控制循环心跳监督豁免), 默认超时 8s。
         ⚠ 该命令不检查载荷长度, 发出即产生一次真实测量。
 
-        ⚠⚠ **回执是连续两帧, 本方法两帧都收** —— 见 `_KIN_BENCH_FRAMES` 的说明。
-        只收第 1 帧会**静默**丢掉全部链路计数 (那五个 `link.get(k, 0)` 出口会全报 0,
-        与"没有出错"分不开)。旧固件只发一帧, 靠短窗口超时退出, 行为兼容。
+        ⚠⚠ **回执是连续多帧 (1.14.4 起 3 帧), 本方法收满 `_KIN_BENCH_FRAMES` 帧** ——
+        见 `_KIN_BENCH_FRAMES` 的说明。少收一帧会**静默**丢掉对应诊断计数
+        (`link.get(k, 0)` 出口全报 0, 与"没有出错"分不开)。旧固件只发 1~2 帧,
+        靠短窗口超时退出, 行为兼容。
 
         返回 :class:`Msg` 信封 (帧 id `RSP_KIN_BENCH`); 单发请求/应答式, 见 `Msg`。
         """
@@ -183,13 +218,12 @@ class Diagnostics:
         _, p = arm._require().expect(P.RSP_KIN_BENCH, timeout, "kin_bench",
                                          echo_cmd=P.CMD_KIN_BENCH)
         parts = [p.decode(errors="replace")]
-        # 第 2 帧 (LINK 诊断行) —— 只等一个短窗口: 新固件它紧跟第 1 帧到, 旧固件不发。
-        # ⚠ 超时**不是错误** (旧固件只有一帧, 那是兼容情形); 但也**不能**因为
-        #   "拿不到就算了"而把窗口设成 0 —— 那等于没改, 又回到静默 0。
+        # 第 2/3 帧 (LINK 诊断行 / LINKS 逐轴计数) —— 只等短窗口: 新固件紧跟第 1 帧到,
+        # 旧固件不发。超时**不是错误** (兼容旧固件); 但不能把窗口设成 0 —— 那等于没改。
         while len(parts) < _KIN_BENCH_FRAMES:
             try:
                 _, p = arm._require().expect(P.RSP_KIN_BENCH, _KIN_BENCH_MORE_S,
-                                             "kin_bench(LINK 帧)", raise_on_err=False,
+                                             "kin_bench(附加帧)", raise_on_err=False,
                                              echo_cmd=P.CMD_KIN_BENCH)
             except (MotionTimeoutError, TransportError):
                 break

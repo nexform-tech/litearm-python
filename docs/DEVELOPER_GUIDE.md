@@ -198,7 +198,9 @@ class Msg(Generic[T]):
 
 - Passive streams (`RSP_STATUS`, 100 Hz): converge to about 100 after two or three frames; an idle link does not make it decay.
 - The 4 request/response getters: one call yields one frame, so **the first call is always `hz == 0.0`**.
-- `diag.kin_bench()` is **not** in that group: its reply is **two consecutive frames**, so `hz` is meaningless on it.
+- `diag.kin_bench()` is **not** in that group: its reply is **three consecutive frames**
+  (timing + LINK + per-axis LINKS; older firmware sends 1–2 frames and the short timeout
+  covers it), so `hz` is meaningless on it.
 - `reconnect()` resets it.
 
 The 4 request/response getters are `params.get_joint_param`, `model.get_body`, `model.get_jm` and
@@ -337,7 +339,7 @@ All planning happens in the firmware; the PC sends points and receives a `0x4E` 
 
 | Method | Caveat |
 | --- | --- |
-| `move_p` | Accepts a single pose only; a sequence raises `InvalidCommandError`. Arrival is judged by TCP tolerance |
+| `move_p` | Accepts a single pose only; a sequence raises `InvalidCommandError`. Arrival is judged by TCP tolerance. ⚠ Firmware 1.10.2+ has an **IK jump gate** (a solution differing by >0.35 rad is rejected); on IK failure/rejection the firmware ACKs then sends a late `ERR{0x02,code}`, which the SDK consumes and raises immediately as `CommandRejectedError` (older firmware sends no ERR and still times out). For short-range jogging; use `move_l` / `move_path` for distant targets |
 | `move_l` / `move_c` / `move_path` | Return a `CartPlan`. `wait` decides **only** whether to wait for the arm to *stop*: `wait=True` (default) blocks until it has settled and fills `settled` / `q_final` / `settle_err_rad`; `wait=False` returns as soon as the firmware's plan reply arrives — the arm is still moving and those three fields are left as "not waited for", **not** as "did not arrive". **Both block until that reply**; `wait=False` is not a non-blocking call |
 | `move_c` | `start` must match the measured TCP at call time (tolerance 6 mm / 0.03 rad); write `arm.get_tcp().value`. A mismatch is checked **locally** and raises `InvalidCommandError` — the `CartesianPlanError` above is for the firmware's own rejections (err 1/2/3). ⚠ The collinear check (`err=2`) has a **scale threshold**: three collinear points 20 mm apart are accepted and planned; 100 mm apart is rejected |
 | `poll_cart()` | Reads only the collector's unclaimed queue, does not touch the link. ⚠ **It is not how you collect a `wait=False` result** — there is none to collect: both `wait` values consume the reply before returning, so `poll_cart()` returns `None` after them. Its one real use is recovering the result of a call whose **ACK timed out** (`MotionTimeoutError`) and which therefore left its token unclaimed |
@@ -477,6 +479,10 @@ convenience methods:
 Global items: 32 `watchdog_timeout_s` 0.05..2.0 s, 33 `fb_stale_s` 0.08..0.5 s,
 34 `status_rate_hz` **only 100 or 300** (`sub` must be 0). Items 17–31 reject the whole
 group on any out-of-range value or non-integer tick/frame value; they are not clamped.
+⚠ Item 34 is persisted to flash; the SDK reads the actual rate at `connect()` and tracks
+`set_ff_scalar(34, ...)` / `reset_factory()` to compute the per-frame displacement threshold
+for arrival checks. If item 32 is lowered below 0.1 s, shorten streaming resend periods and
+the zero-G keepalive period (default 0.04 s) accordingly.
 
 Items 12–14 (`zg_kp` / `zg_kd` / `zg_damping`) and items 12–16 of `set_ff_scalar`
 (`drag_kd_margin`, `zg_vel_thr`, `zg_engage_*`) were **removed in firmware 1.11.0** together
@@ -488,7 +494,7 @@ with the spring-based zero-gravity law; the numbers are retired and the firmware
 `ERR{0x28,0x02}` / `ERR{0x2C,0x02}`. The flash layout moved to v11, so re-import the model
 and parameters after flashing 1.12.0.
 
-**Exact item sets as of 1.14.3** (derived from the firmware source and checked by
+**Exact item sets as of 1.14.3+ (unchanged in 1.14.4)** (derived from the firmware source and checked by
 `FirmwareItemSetTest` in `tests/test_smoke.py`; set `LITEARM_FW_DIR`):
 
 - `0x26`: **1..11, 15..31** (12..14 removed)
@@ -594,14 +600,16 @@ reset_factory()
 `JointParam`: `idx`, `kp`, `kd`, `tau_max`, `q_min`, `q_max`.
 `JointMotion`: `idx`, `speed_limit`, `vel_max`, `acc_max`, `jerk`.
 
-`set_joint_limits()` writes the per-joint soft limits in RAM; **`save_params()` can persist
-them** (0x25 full-sector erase, requires the disabled state, irreversible). Without saving, a
-reboot restores the compile-time defaults.
+`set_joint_limits()` writes the per-joint soft limits in RAM; **narrowed values can be persisted
+with `save_params()`** (0x25 full-sector erase, requires the disabled state, irreversible).
+Without saving, a reboot restores the compile-time defaults. ⚠ **Widening is RAM-only**: the
+firmware flash loader clamps `q_min/q_max` back to the compile-time default range
+(`apply_loaded`), so widened bounds revert on reboot even if `save_params()` was called.
 
-Firmware 1.14.3 and later **allows widening**: each bound is clamped to the joint's ±PMAX
-(12.566 rad for J1/J2, 12.5 for the others), then `q_min < q_max` is required. Older firmware
-still narrows only — a widening request (including writing the current values back) is accepted
-with an ACK but does not change the value.
+Firmware 1.14.1 and later **allows widening** (since 1.14.2 each bound is clamped to the
+joint's ±PMAX: 12.566 rad for J1/J2, 12.5 for the others), then `q_min < q_max` is required.
+Older firmware still narrows only — a widening request (including writing the current values
+back) is accepted with an ACK but does not change the value.
 `ERR{0x23,0x02}`: NaN / ±Inf, an empty interval after clamping, an out-of-range `idx`, or **the
 new interval does not contain the current feedback position** (the `[P2-12]` guard, active even
 when disabled). `ERR{0x23,0x03}`: armed, and the axis's current reference or in-flight
@@ -690,7 +698,8 @@ kin_bench(timeout=8.0) -> Msg[KinBenchResult]
 
 `KinBenchResult`: `raw`, `timings`, `link`, plus `crc_errors`, `reply_dropped`, `can_tx_fail`,
 `loop_max_kcycle`, `loop_overruns`, `rx_fifo_lost_motor`, `rx_fifo_lost_bridge`,
-`gsusb_ring_drops`.
+`gsusb_ring_drops`; firmware 1.14.4 adds `reg_requests`, `reg_replies`, `reg_rx_rejected`,
+`reg_save_aa`, `cmode_unseen` and `rx_status_counts` (`rxs0..rxs6` per-axis status counts).
 
 It is the only source of return-link diagnostic counters, but **all-zero counters may mean
 nothing was actually read** — see
