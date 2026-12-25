@@ -396,6 +396,8 @@ ERR_TEXT = {
                   "**两处都会发本码**: 受理时, 以及异步擦写执行前对武装态的复查",
     (0x25, 0x03): "**异步保存失败** —— flash_store_save() 返回 false (擦写未成功)。"
                   "⚠ 与 0x04 不同, 它**在受理之后**才到达 (main 循环里执行)",
+    (0x25, 0x06): "夹爪 SLCAN 串口正占用总线 (owner==SLCAN) —— 单 bank Flash 擦写会停顿"
+                  "CPU/ISR ~1.86s，因此固件拒绝保存；先关闭夹爪串口 (发 C 释放) 再保存",
 
     (0x36, 0x04): "武装中 (enabled 或 enable_pending 在途) —— 须先失能",
     (0x36, 0x05): "flash 参数保存进行中 —— **忙, 稍后重试** (两处判据: "
@@ -660,6 +662,12 @@ _OVERRIDES = {
     (0x25, 0x03): {
         "zh-CN": "参数异步保存失败（掉电或写 Flash 出错）",
         "en-US": "asynchronous parameter save failed (power loss or flash error)",
+    },
+    (0x25, 0x06): {
+        "zh-CN": "夹爪串口 (SLCAN) 正占用总线，参数未写 Flash —— 先关闭夹爪串口"
+                 "（发 C 释放 / 断开夹爪页）再保存",
+        "en-US": "gripper serial (SLCAN) owns the bus; nothing was written — "
+                 "close the gripper serial port (send C / disconnect the gripper page) and retry",
     },
 }
 

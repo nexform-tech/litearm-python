@@ -718,7 +718,9 @@ You cannot flash immediately after entering DFU; wait for USB re-enumeration.
 save_params() -> None
 ```
 
-Writes flash, irreversible.
+Writes flash, irreversible. Requires the arm disabled (`ERR{0x25,0x04}` otherwise);
+on firmware 1.17.0+ it is also refused with `ERR{0x25,0x06}` while the gripper slcan
+serial port owns the shared bus — close the gripper serial port first.
 
 ### 5.14 Read-only properties
 

@@ -274,6 +274,8 @@ class FakeTransport:
         self.zg_slow_write_s = 0.0
         #: 固件"没有实现"的命令 —— 按固件 default 分支回 ERR{cmd,0x00}
         self.unknown_cmds: set = set()
+        #: 模拟固件 1.17.0+ 的 slcan owner 门禁: True 时 0x25 回 ERR{0x25,0x06}
+        self.slcan_open = False
         #: 强制某命令回指定错误码 (模拟 ERR{cmd,code})
         self.err_override: dict = {}
         #: [2026-09-14] 动力学模型在线导入 (0x30/0x32/0x33/0x34/0x35/0x37/0x38/0x39)。
@@ -686,6 +688,8 @@ class FakeTransport:
             # 还有一道复查。ACK 只表示"已登记", 擦写在 main 循环里做, 失败另回 0x25/0x03。
             if self.armed:
                 self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x04])))
+            elif self.slcan_open:
+                self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x06])))
             else:
                 self._push(_ack(cmd))
         elif cmd == P.CMD_PARAM_RESET:                # 0x36: 须失能

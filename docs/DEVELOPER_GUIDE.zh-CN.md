@@ -662,7 +662,8 @@ enter_dfu(timeout=0.3) -> None
 save_params() -> None
 ```
 
-写 flash，不可逆。
+写 flash，不可逆。须先失能（否则 `ERR{0x25,0x04}`）；固件 1.17.0+ 在夹爪 slcan
+串口占用共享总线时回 `ERR{0x25,0x06}`，先关闭夹爪串口再保存。
 
 ### 5.14 只读属性
 

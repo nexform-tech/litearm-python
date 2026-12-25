@@ -519,6 +519,12 @@ in flight) it returns `ERR{0x25,0x04}`. And the moment it is disabled the arm is
 by the position loop — **side-mounted or under load, support it or move it to a low pose first**,
 or it drops under its own weight.
 
+Firmware 1.17.0+ also returns `ERR{0x25,0x06}` when the gripper's slcan serial port owns
+the shared FDCAN1 bus: the single-bank flash erase stalls the CPU/all ISRs for ~1.86 s,
+so the firmware refuses the save instead of letting the gripper hit its 100 ms comm-loss
+fault. Close the gripper serial port (`C\r` / disconnect the gripper page) and call
+`save_params()` again.
+
 ### Read-only properties
 
 ```python
