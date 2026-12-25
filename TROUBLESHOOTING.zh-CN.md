@@ -40,10 +40,14 @@
 | 原因 | 怎么确认 |
 | --- | --- |
 | 没找到设备——没插好、驱动没装、不是 `1d50:606f` | `lsusb` 看有没有；单独调一次 `litearm.find_cdc_port()` 看返回什么 |
+| 两个 `1d50:606f` 口 / 同机多块板——自动发现不猜 | 单独调一次 `litearm.find_cdc_port()`：无法唯一定位到臂口时它返回 `None`。双入口固件的臂口是 interface 1（`...&MI_01`），夹爪/slcan 口是 interface 3（`...&MI_03`） |
 | 端口被占用——另一个进程或会话还开着 | Linux 用 `fuser /dev/ttyACM0`；Windows 的端口独占由系统强制，抢不到就是打不开 |
 | 固件太旧（低于 1.5.0）或命名不符约定 | 直接看 `FirmwareMismatchError` 的文案，它会把读到的版本串原样带出来 |
 
 **怎么办**：`FirmwareMismatchError` 就升级固件到 `Litearm1.5.0` 及以上。端口被占就关掉占用方。
+双入口固件会在同一 VID:PID 下出现两个 `ttyACM*`（`COM*`）节点；自动发现只连臂口
+（interface 1 / `MI_01`），绝不会选夹爪口（interface 3 / `MI_03`）。如果 `find_cdc_port()`
+因为分不清候选而返回 `None`，请显式传臂口（`port=...`）。只有单 CDC 的旧固件行为不变。
 
 设备**重新枚举**（拔插、`enter_dfu()` 之后、真断电重启）会让 `/dev/ttyACM*` **换号**。
 被 `LITEARM_PORT` 锁死的脚本这时会指向一个不存在的端口——这是"刚才还好好的"最常见的原因。

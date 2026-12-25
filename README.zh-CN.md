@@ -142,6 +142,13 @@ with pa.Arm().connect() as arm:
 串口由 `port` 参数指定，不传则自动发现（VID:PID `1d50:606f`）。SDK **不读任何环境变量**。
 `port` 也可以是网络目标，见[走 TCP](#走-tcp)。
 
+自动发现**只选臂的 CDC 接口**：`bInterfaceNumber` 1（Windows 硬件 ID `...&MI_01`）。
+双入口固件会在同一 VID:PID 下暴露两个 CDC 串口 —— 臂口 interface 1、夹爪/slcan 口
+interface 3（`...&MI_03`）—— 系统里会出现两个 `ttyACM*` / `COM*` 节点，但只自动连接臂口，
+interface 3 的夹爪口**绝不会**被自动选中。自动发现**不猜**：候选多于一个且无法唯一定位到
+interface 1 口（同机插了多块板，或接口号探测不到）时，`find_cdc_port()` 返回 `None`、
+`connect()` 抛 `TransportError` —— 此时请显式传 `port`。只有单 CDC 的旧固件行为与以前一致。
+
 下面各节的 `arm` 都指这个已连好的会话对象，片段只写该节要讲的那几步。
 
 ## API 参考
@@ -179,8 +186,8 @@ is_tcp_target("COM5")                      # False
 它**不是"另一个后端"**：帧格式、时序假设、错误分类全部与串口那套一致，只是载体从 USB CDC
 换成了 socket —— 所以 `Arm` 的每个方法行为都相同。有区别的只有这几条：
 
-- **自动发现不适用。** 它只枚举 USB CDC（`1d50:606f`），没插臂时 `Arm().connect()` 直接抛
-  `TransportError`。网络目标必须显式写出来。
+- **自动发现不适用。** 它只枚举臂的 USB CDC 接口（`1d50:606f`，interface 1），没插臂时
+  `Arm().connect()` 直接抛 `TransportError`。网络目标必须显式写出来。
 - 不用多装任何东西：只用标准库 `socket` / `select`，`pyserial` 仍是唯一依赖。
 - 目标不可达时在 `connect()` 里抛 `TransportError`（连接超时 2 s）；对端关掉 socket 也抛
   `TransportError` —— 不会让链路"看起来只是没数据"，等到别处的超时才归因错。

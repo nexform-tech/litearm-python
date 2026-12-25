@@ -161,6 +161,15 @@ from there.
 the SDK auto-discovers it (VID:PID `1d50:606f`). The SDK **reads no environment variables**.
 `port` also takes a network target — see [Over TCP](#over-tcp).
 
+Auto-discovery selects **only the arm's CDC interface**: `bInterfaceNumber` 1 (Windows hardware
+ID `...&MI_01`). Dual-entry firmware exposes two `1d50:606f` CDC ports — the arm on interface 1
+and the gripper/slcan port on interface 3 (`...&MI_03`) — so two `ttyACM*` / `COM*` nodes
+appear, but only the arm port is picked automatically; the interface-3 port is never
+auto-connected. Discovery never guesses: if several candidates remain and it cannot isolate a
+single interface-1 port (multiple boards plugged in, or port interfaces that cannot be
+determined), `find_cdc_port()` returns `None` and `connect()` raises — pass `port` explicitly
+in that case. Single-CDC firmware behaves exactly as before.
+
 Every `arm` below refers to that connected session object; the snippets show only the steps
 that section is about.
 
@@ -202,8 +211,9 @@ This is **not a second backend**: the frames, their timing assumptions and the e
 the serial ones — only the carrier changes, from USB CDC to a socket — so every `Arm` method
 behaves identically. What does differ:
 
-- **auto-discovery does not apply.** It enumerates USB CDC (`1d50:606f`) only, and with no arm
-  plugged in `Arm().connect()` raises. Name the network target explicitly.
+- **auto-discovery does not apply.** It enumerates the arm's USB CDC interface (`1d50:606f`,
+  interface 1) only, and with no arm plugged in `Arm().connect()` raises. Name the network
+  target explicitly.
 - Nothing extra to install: stdlib `socket` / `select` only, so `pyserial` stays the sole
   dependency.
 - An unreachable endpoint fails inside `connect()` with `TransportError` (2 s connect timeout),

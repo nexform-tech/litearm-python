@@ -83,13 +83,18 @@ __del__()                            # 回收兜底
 
 | 参数 | 默认 | 含义 |
 | --- | --- | --- |
-| `port` | `None` | 串口路径。`None` 表示自动发现（VID:PID `1d50:606f`）。SDK **不读环境变量**；`LITEARM_PORT` 只被 `examples/_common.py` 使用 |
+| `port` | `None` | 串口路径。`None` 表示自动发现臂的 CDC 接口（`bInterfaceNumber` 1 / `...&MI_01`），绝不选夹爪口（interface 3 / `...&MI_03`）。SDK **不读环境变量**；`LITEARM_PORT` 只被 `examples/_common.py` 使用 |
 | `transport_factory` | `None` | 注入传输层（测试用），需同时传占位 `port` |
 | `min_firmware` | `(1, 5, 0)` | 版本门下限 |
 | `q_tol` | `0.03` | 到位判据：关节角容差（rad） |
 | `dq_tol` | `0.10` | 到位判据：关节速度容差 |
 | `arrive_frames` | `3` | 到位判据：连续满足的帧数 |
 | `move_timeout` | `15.0` | 运动超时（s） |
+
+自动发现**不猜**。双入口固件会在同一 VID:PID 下暴露两个 CDC 串口——臂口 interface 1、
+夹爪/slcan 口 interface 3——只自动选臂口。候选多于一个且无法唯一定位到 interface 1 口
+（同机多块板，或接口号探测不到）时，`find_cdc_port()` 返回 `None`、`connect()` 抛异常——
+此时请显式传 `port`。只有单 CDC 的旧固件行为与以前一致。
 
 ### 会话方法
 

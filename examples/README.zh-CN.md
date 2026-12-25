@@ -10,7 +10,8 @@ litearm-python SDK 的可运行样例，一个脚本一项功能。每个都能�
 2. 机械臂已连接，固件 `Litearm1.5.0` 及以上；
 3. 串口可被独占——关掉其它占着 `/dev/ttyACM*` 的进程。
 
-端口优先级：`--port` > 环境变量 `LITEARM_PORT` > 自动发现（`1d50:606f`）。
+端口优先级：`--port` > 环境变量 `LITEARM_PORT` > 自动发现（`1d50:606f`，只选臂 CDC interface 1；
+多块板或端口无法区分时请显式 `--port`）。
 `--port` 与 `LITEARM_PORT` 也可以填网络目标 —— 见[对着 TCP 仿真固件跑](#对着-tcp-仿真固件跑)。
 
 ## 运行

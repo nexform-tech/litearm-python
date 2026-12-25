@@ -85,13 +85,19 @@ __del__()                            # last-resort cleanup
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `port` | `None` | Serial port path. `None` auto-discovers (VID:PID `1d50:606f`). The SDK reads **no** environment variables; `LITEARM_PORT` is used only by `examples/_common.py` |
+| `port` | `None` | Serial port path. `None` auto-discovers the arm CDC interface (`bInterfaceNumber` 1 / `...&MI_01`), never the gripper interface (3 / `...&MI_03`). The SDK reads **no** environment variables; `LITEARM_PORT` is used only by `examples/_common.py` |
 | `transport_factory` | `None` | Inject a transport (tests), needs a placeholder `port` too |
 | `min_firmware` | `(1, 5, 0)` | Lower bound of the version gate |
 | `q_tol` | `0.03` | Arrival criterion: joint angle tolerance (rad) |
 | `dq_tol` | `0.10` | Arrival criterion: joint velocity tolerance |
 | `arrive_frames` | `3` | Arrival criterion: consecutive frames required |
 | `move_timeout` | `15.0` | Motion timeout (s) |
+
+Auto-discovery never guesses. Dual-entry firmware exposes two `1d50:606f` CDC ports — arm on
+interface 1, gripper/slcan on interface 3 — and only the arm port is selected automatically. If
+several candidates remain and no single interface-1 port can be isolated (multiple boards, or
+interfaces that cannot be determined), `find_cdc_port()` returns `None` and `connect()` raises —
+pass `port` explicitly. Single-CDC firmware behaves as before.
 
 ### Session methods
 
