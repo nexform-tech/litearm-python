@@ -20,6 +20,9 @@
 """
 from __future__ import annotations
 
+import os
+import re
+import sys
 import threading
 import weakref
 from typing import Optional, Tuple
@@ -29,6 +32,237 @@ from litearm.errors import TransportError
 
 _CDC_VID = 0x1D50
 _CDC_PID = 0x606F
+
+#: pyserial 在 Windows 上由 hardware id 里的 `MI_xx` 推导出的 location 后缀
+#: (如 `1-4:x.1`)。
+#: ⚠ 它**不是**直接读 USB 描述符里的 `bInterfaceNumber`: pyserial 的
+#: `list_ports_windows.py` 用正则捕获 `MI_(\d{2})` 后以 `int()` (十进制) 解析, 再格式化成
+#: `:x.<N>`。对当前板子的 interface 1 / 3 (`MI_01` / `MI_03`) 十进制与接口号一致,
+#: 但别把这条解析外推到其它值 (例如 `MI_10` 会被 pyserial 当成 10 而非 0x10)。
+_LOCATION_IFACE_RE = re.compile(r":x\.(\d{1,3})$")
+
+#: 硬件 ID 兜底: 部分 pyserial 版本/平台会把 `MI_xx` 留在 `hwid` 里。
+#: 前后必须是分隔符 (`&` `\` `/` 空格 或边界), 防止序列号里恰好含 "MI_01" 误命中。
+#: 与固件仓 `tools/usb_port.py` 的 `_HWID_MI_RE` 同一规则。
+_HWID_MI_RE = re.compile(r"(?:^|[&\\/ ])MI_([0-9A-Fa-f]{2})(?=$|[&\\/ ])", re.IGNORECASE)
+
+
+def _iface_from_sysfs(device: str, root: str = "/sys/class/tty") -> Optional[int]:
+    """Linux: 读 `<root>/<tty>/device/bInterfaceNumber` (cdc_acm 的 tty 对应控制接口)。
+
+    设备路径先 `os.path.realpath` 解析软链 (如 `/dev/serial/by-id/...` 或 udev 别名),
+    再按解析后路径的 basename 找 sysfs 项 (如 `/dev/ttyACM0` -> `ttyACM0`), 沿
+    `device` 软链读 `bInterfaceNumber` —— 与 ttyACM 编号无关, 不受枚举序号漂移影响。
+    文件缺失/内容非法/路径异常时返回 None。
+    """
+    try:
+        raw = os.fspath(device)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(raw, str) or "\x00" in raw:
+        return None
+    raw_name = os.path.basename(raw.rstrip("/\\"))
+    if not raw_name or raw_name in (".", ".."):
+        return None
+    try:
+        resolved = os.path.realpath(raw)
+    except (OSError, ValueError):
+        return None
+    name = os.path.basename(resolved.rstrip("/\\"))
+    if not name or name in (".", ".."):
+        return None
+    path = os.path.join(root, name, "device", "bInterfaceNumber")
+    try:
+        with open(path, "rb") as f:
+            text = f.read(64).strip()
+    except (OSError, ValueError):
+        return None
+    if re.fullmatch(rb"[0-9A-Fa-f]{1,2}", text) is None:
+        return None
+    return int(text, 16)
+
+
+def _iface_from_location(location: Optional[str]) -> Optional[int]:
+    """解析 pyserial `ListPortInfo.location` 的 `:x.<N>` 后缀 (Windows)。
+
+    `N` 是 pyserial 对 `MI_xx` 数字做十进制 `int()` 后的结果; 对当前板子的
+    interface 1 / 3 (`MI_01` / `MI_03`) 与接口号一致, 详见 `_LOCATION_IFACE_RE` 注释。
+    """
+    if not isinstance(location, str):
+        return None
+    m = _LOCATION_IFACE_RE.search(location.strip())
+    if m is None:
+        return None
+    n = int(m.group(1))
+    return n if 0 <= n <= 0xFF else None
+
+
+def _iface_from_hwid(hwid: Optional[str]) -> Optional[int]:
+    """hwid 兜底: 解析带分隔符的 `MI_xx` (十六进制), 如 `...&MI_01\\...`。"""
+    if not isinstance(hwid, str):
+        return None
+    m = _HWID_MI_RE.search(hwid)
+    if m is None:
+        return None
+    n = int(m.group(1), 16)
+    return n if 0 <= n <= 0xFF else None
+
+
+def _windows_port_interfaces(vid: int = _CDC_VID, pid: int = _CDC_PID) -> dict[str, int]:
+    """Windows: 注册表 `PortName -> interface`, 键为 `VID_xxxx&PID_xxxx&MI_xx` 下的实例。
+
+    路径: `HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USB\\VID_...&PID_...&MI_xx\\*\\Device Parameters\\PortName`。
+    非 Windows / 注册表不可读时返回 `{}` (不抛)。`winreg` 只在 win32 导入。
+    `Enum\\USB` 会保留已拔出/重装设备的陈旧实例: 同一个 COM 若在不同实例里映射到
+    **不同**接口号 (如陈旧 `MI_03` 与当前 `MI_01` 都写 `COM5`), 该 COM 从结果中丢弃
+    (宁可不认, 交给 location/hwid 兜底, 也不乱选 —— 与固件仓 `tools/usb_port.py` 一致)。
+    """
+    if sys.platform != "win32":
+        return {}
+    try:
+        import winreg
+    except Exception:
+        return {}
+    result: dict[str, int] = {}
+    conflicts: set[str] = set()
+    prefix = f"VID_{vid:04X}&PID_{pid:04X}&MI_"
+    try:
+        usb_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"SYSTEM\CurrentControlSet\Enum\USB")
+    except OSError:
+        return result
+    try:
+        i = 0
+        while True:
+            try:
+                key_name = winreg.EnumKey(usb_key, i)
+            except OSError:
+                break
+            i += 1
+            if not key_name.upper().startswith(prefix):
+                continue
+            try:
+                iface = int(key_name[len(prefix):], 16)
+            except ValueError:
+                continue
+            try:
+                mi_key = winreg.OpenKey(usb_key, key_name)
+            except OSError:
+                continue
+            try:
+                j = 0
+                while True:
+                    try:
+                        instance = winreg.EnumKey(mi_key, j)
+                    except OSError:
+                        break
+                    j += 1
+                    try:
+                        params = winreg.OpenKey(
+                            mi_key, instance + r"\Device Parameters")
+                        try:
+                            port_name, _ = winreg.QueryValueEx(params, "PortName")
+                        finally:
+                            winreg.CloseKey(params)
+                    except OSError:
+                        continue
+                    if isinstance(port_name, str) and port_name.strip():
+                        com = _normalize_com_name(port_name)
+                        if not com:
+                            continue
+                        if com in result and result[com] != iface:
+                            conflicts.add(com)
+                        elif com not in conflicts:
+                            result[com] = iface
+            finally:
+                winreg.CloseKey(mi_key)
+    finally:
+        winreg.CloseKey(usb_key)
+    for com in conflicts:
+        result.pop(com, None)
+    return result
+
+
+def _normalize_com_name(device: str) -> str:
+    """规范化 Windows COM 名: 去空白并剥掉可选的 `\\\\.\\` 前缀后大写。"""
+    name = device.strip()
+    if name.startswith("\\\\.\\"):
+        name = name[4:]
+    return name.upper()
+
+
+def usb_interface_number(
+        port: object, *, windows_map: Optional[dict[str, int]] = None) -> Optional[int]:
+    """探测一个串口对应的 USB 接口号 (`bInterfaceNumber`)。
+
+    `port`: `ListPortInfo` 样对象 (有 `.device` / `.location` / `.hwid`) 或设备字符串。
+    Linux 读 sysfs (先解析软链, `/dev/serial/by-id/...` 与 udev 别名可用); Windows 按
+    `注册表 PortName -> COM 映射` (COM 名大小写不敏感, 接受 `COM5` / `\\\\.\\COM5`) →
+    `.location` 的 `:x.<N>` 后缀 (十进制, 0..255) → `.hwid` 里的 `MI_xx` (十六进制) 顺序
+    回退; 其它平台返回 None。Windows 上同一 COM 映射到冲突接口号时注册表映射已将其丢弃。
+
+    `windows_map`: 可选的已读好注册表映射 `{COM: interface}`; 批量探测时传入可避免
+    每个候选都重新枚举 `Enum\\USB` (`find_cdc_port()` 每次调用只读一次)。公开单参调用
+    保持原样 (`windows_map=None` 时现场读取)。
+
+    ⚠ 本函数是**通用** helper: 不校验 VID/PID, 只要路径/注册表能给出口号就返回。
+    调用方若只关心本仓库板子, 必须先按 `VID:PID = 1D50:606F` 过滤
+    (`find_cdc_port()` 已经这么做)。
+    """
+    device: Optional[str] = None
+    location = None
+    hwid = None
+    try:
+        if (hasattr(port, "device") or hasattr(port, "location")
+                or hasattr(port, "hwid")):
+            device = getattr(port, "device", None)
+            location = getattr(port, "location", None)
+            hwid = getattr(port, "hwid", None)
+        elif isinstance(port, str):
+            device = port
+        else:
+            try:
+                device = os.fspath(port)
+            except TypeError:
+                device = None
+    except Exception:  # noqa: BLE001 - 坏端口对象的属性异常按"探测不到"处理
+        return None
+
+    if sys.platform.startswith("linux"):
+        if not isinstance(device, str) or not device:
+            return None
+        return _iface_from_sysfs(device)
+    if sys.platform == "win32":
+        if isinstance(device, str) and device:
+            if windows_map is None:
+                try:
+                    mapping = _windows_port_interfaces()
+                except Exception:  # noqa: BLE001 - 注册表不可读时回退 location
+                    mapping = {}
+            else:
+                mapping = windows_map
+            com = _normalize_com_name(device)
+            try:
+                items = list(mapping.items())
+            except Exception:  # noqa: BLE001 - 注入的映射不可枚举: 回退 location
+                items = []
+            matched = set()
+            for name, iface in items:
+                if (com and isinstance(name, str)
+                        and _normalize_com_name(name) == com
+                        and isinstance(iface, int)
+                        and not isinstance(iface, bool)):
+                    matched.add(iface)
+            if len(matched) == 1:
+                return next(iter(matched))
+            if len(matched) > 1:
+                # Conflicting entries for the same COM: never guess an interface.
+                return None
+        n = _iface_from_location(location)
+        if n is not None:
+            return n
+        return _iface_from_hwid(hwid)
+    return None
 
 #: 以 SOF 起算但未收齐的"残缺帧"最多允许等待的时间。
 #: 真帧在 921600 baud 下 260B 上限约 2.8ms 即收齐; 噪声里凑出的**假帧头**
@@ -69,15 +303,89 @@ _WRITE_TIMEOUT_S = 0.5
 _READ_CHUNK_MAX = 4096
 
 
-def find_cdc_port() -> Optional[str]:
+def _find_cdc_port_with_reason() -> Tuple[Optional[str], str]:
+    """同 :func:`find_cdc_port`, 额外返回失败原因 (成功为 `"ok"`)。
+
+    失败原因码:
+
+    * `"no_pyserial"`: 无 pyserial、`comports()` 抛异常或枚举结果不可用;
+    * `"no_board"`: 枚举正常, 但没有任何带有效 `device` 的 `1D50:606F` 候选;
+    * `"ambiguous"`: 有候选, 但无法唯一定位 interface 1 (没有 interface 1、
+      多个 interface 1 (同机多块板)、多个接口未知、已知/未知混杂, 或接口探测异常)。
+
+    仅供 :func:`find_cdc_port` 和 `Arm.connect()` 用: 后者据此区分"没插板"和
+    "有板但选不准", 给出不误导的错误文案。
+    """
     try:
         from serial.tools import list_ports
-    except Exception:
-        return None
-    for p in list_ports.comports():
-        if p.vid == _CDC_VID and p.pid == _CDC_PID:
-            return p.device
-    return None
+        ports = list_ports.comports()
+    except Exception:  # noqa: BLE001 - 无 pyserial / 枚举失败
+        return None, "no_pyserial"
+    try:
+        raw_ports = list(ports)
+    except Exception:  # noqa: BLE001 - 枚举结果不可迭代
+        return None, "no_pyserial"
+
+    candidates: list[Tuple[object, str]] = []
+    for p in raw_ports:
+        try:
+            vid = getattr(p, "vid", None)
+            pid = getattr(p, "pid", None)
+            device = getattr(p, "device", None)
+        except Exception:  # noqa: BLE001 - 坏端口对象: 跳过该项, 不连累其余
+            continue
+        if vid != _CDC_VID or pid != _CDC_PID:
+            continue
+        if not isinstance(device, str) or not device.strip():
+            continue
+        candidates.append((p, device))
+    if not candidates:
+        return None, "no_board"
+
+    # Windows 注册表枚举开销大且与候选数无关: 每次 find 只读一次, 同一批候选共用.
+    wmap: Optional[dict[str, int]] = None
+    if sys.platform == "win32":
+        try:
+            wmap = _windows_port_interfaces()
+        except Exception:  # noqa: BLE001 - 注册表不可读: 回退 location/hwid
+            wmap = {}
+
+    ifaces: list[Optional[int]] = []
+    for p, _device in candidates:
+        try:
+            iface = (usb_interface_number(p) if wmap is None
+                     else usb_interface_number(p, windows_map=wmap))
+        except Exception:  # noqa: BLE001 - 接口探测失败: 不分青红皂白, 不猜
+            return None, "ambiguous"
+        ifaces.append(iface)
+    if any(i is None for i in ifaces):
+        # 仅"唯一候选且接口未知"才沿用旧行为; 混杂/多个未知都不能区分.
+        if len(candidates) == 1:
+            return candidates[0][1], "ok"
+        return None, "ambiguous"
+    arm = [device for (_p, device), i in zip(candidates, ifaces) if i == 1]
+    if len(arm) == 1:
+        return arm[0], "ok"
+    return None, "ambiguous"
+
+
+def find_cdc_port() -> Optional[str]:
+    """自动发现板子 CDC 的**臂口** (USB interface 1)。
+
+    候选是 pyserial 枚举到且带有效 `device` 的 `VID:PID = 1D50:606F` 端口, 再按
+    :func:`usb_interface_number` 过滤 `bInterfaceNumber == 1`:
+
+    * 恰好一个 interface 1 候选 ⇒ 返回它;
+    * 唯一候选拿不到接口号 (旧驱动/受限平台) ⇒ 返回它 (兼容旧的单端口行为);
+    * 其余情况一律返回 `None`: 0 个候选、只有夹爪口 (interface 3) 或没有
+      interface 1、多个 interface 1 (同机多块板)、多个接口未知、已知/未知混杂,
+      或接口探测异常 —— **绝不猜**。宁可让调用方用显式 `port` 指定, 也不能静默
+      连错板子或连到夹爪口。接口号可判定时夹爪口 (interface 3) 绝不会被选。
+
+    pyserial 缺失、`comports()` 抛异常或枚举结果不可用时返回 `None` (不抛)。
+    坏端口对象的属性访问异常按跳过该项处理, 不会逃出本函数。
+    """
+    return _find_cdc_port_with_reason()[0]
 
 
 #: **进程内**端口登记表: `port -> 持有者的弱引用`。

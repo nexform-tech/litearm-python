@@ -14,7 +14,8 @@ explicit `--go`, so nothing moves by accident.
    `/dev/ttyACM*`.
 
 Port priority: `--port` > the `LITEARM_PORT` environment variable > auto-discovery
-(`1d50:606f`). `--port` and `LITEARM_PORT` also take a network target — see
+(`1d50:606f`, arm CDC interface 1 only; pass `--port` when several boards or ports cannot be
+told apart). `--port` and `LITEARM_PORT` also take a network target — see
 [Against a simulated firmware](#against-a-simulated-firmware-over-tcp).
 
 ## Running

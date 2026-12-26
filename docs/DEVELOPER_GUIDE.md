@@ -85,13 +85,64 @@ __del__()                            # last-resort cleanup
 
 | Argument | Default | Meaning |
 | --- | --- | --- |
-| `port` | `None` | Serial port path. `None` auto-discovers (VID:PID `1d50:606f`). The SDK reads **no** environment variables; `LITEARM_PORT` is used only by `examples/_common.py` |
+| `port` | `None` | Serial port path. `None` auto-discovers the arm CDC interface (`bInterfaceNumber` 1 / `...&MI_01`), never the gripper interface (3 / `...&MI_03`) when interfaces can be determined; a single candidate with an undetermined interface keeps the legacy fallback. An explicit `port` is remembered across `reconnect()`. The SDK reads **no** environment variables; `LITEARM_PORT` is used only by `examples/_common.py` |
 | `transport_factory` | `None` | Inject a transport (tests), needs a placeholder `port` too |
 | `min_firmware` | `(1, 5, 0)` | Lower bound of the version gate |
 | `q_tol` | `0.03` | Arrival criterion: joint angle tolerance (rad) |
 | `dq_tol` | `0.10` | Arrival criterion: joint velocity tolerance |
 | `arrive_frames` | `3` | Arrival criterion: consecutive frames required |
 | `move_timeout` | `15.0` | Motion timeout (s) |
+
+Auto-discovery never guesses. Dual-entry firmware exposes two `1d50:606f` CDC ports — arm on
+interface 1, gripper/slcan on interface 3 — and only the arm port is selected automatically. If
+several candidates remain and no single interface-1 port can be isolated (multiple boards, or
+interfaces that cannot be determined), `find_cdc_port()` returns `None` and `connect()` raises —
+pass `port` explicitly. A single candidate whose interface cannot be determined keeps the legacy
+fallback and is returned (old single-CDC firmware). Single-CDC firmware behaves as before.
+An explicit `connect(port)` target is remembered and reused by `reconnect()` / `close()` +
+`connect()`; an auto-discovered session (`port=None`) re-discovers on reconnect.
+
+### Port discovery APIs
+
+```python
+find_cdc_port() -> Optional[str]
+usb_interface_number(port, *, windows_map=None) -> Optional[int]
+```
+
+Both are re-exported from the package top level (`litearm.find_cdc_port`,
+`litearm.usb_interface_number`); `litearm.arm.find_cdc_port` remains importable for backwards
+compatibility.
+
+`find_cdc_port()` keeps only `1d50:606f` candidates with a non-empty `.device` and returns the
+unique interface-1 port. It returns `None` for: no board; only gripper interface 3; several
+candidates that are ambiguous (multiple interface-1 boards, multiple unknown interfaces, a
+known/unknown mix, or a probe exception); missing pyserial / `comports()` failure or unusable
+enumeration result. Exactly one candidate with an unknown interface is returned as the legacy
+fallback. Bad port objects (attribute access raising) are skipped instead of raising.
+
+`usb_interface_number(port, *, windows_map=None)` accepts a device string or a
+`ListPortInfo`-like object (`.device`, `.location`, `.hwid`). It is a **generic** helper and
+does **not** check VID/PID; filter `1d50:606f` yourself when you need this board. Priority:
+
+| Platform | Order |
+| --- | --- |
+| Linux | `realpath` the device path (symlinks such as `/dev/serial/by-id/...` and udev aliases work), then `/sys/class/tty/<tty>/device/bInterfaceNumber` (hex); unreadable/invalid → `None` |
+| Windows | registry `Enum\USB\VID_1d50&PID_606f&MI_xx\*\Device Parameters\PortName` → COM match (case-insensitive, `COM5` or `\\.\COM5`); conflicting interface numbers for one COM (ghost/stale instances) drop that COM; then `.location` `:x.<N>` (decimal, 0–255); then delimiter-guarded `.hwid` `MI_xx` (hex) |
+| Other | `None` |
+
+`windows_map` injects an already-read `{COM: interface}` map so batch callers avoid re-reading
+the registry; `find_cdc_port()` reads it once per call.
+
+### Compatibility with firmware 1.17.0+
+
+Firmware `1.17.0` exposes arm CDC on interface 1 (`MI_01`) and gripper/slcan CDC on interface 3
+(`MI_03`). SDK `1.8.0+` selects interface 1 safely. Older SDKs (`<= 1.7.x`) pick the first
+`1d50:606f` port and may select the gripper interface on `1.17.0+`; upgrade or pass `port`
+explicitly. `1.8.0` remains compatible with firmware `>= 1.5.0` (old single-CDC firmware works
+as before). Host packages that enumerate `1d50:606f` themselves — `litearm-cpp`,
+`litearm-studio`, `litearm-ros2`, `litearm-teleop-isomorphic`, `pylitearm_stm32`,
+`litearm-tool-stm32-slcan` — need synchronized interface-aware releases; gripper slcan requires
+`litegrip-python[serial] >= 1.4.0`.
 
 ### Session methods
 
@@ -676,7 +727,9 @@ You cannot flash immediately after entering DFU; wait for USB re-enumeration.
 save_params() -> None
 ```
 
-Writes flash, irreversible.
+Writes flash, irreversible. Requires the arm disabled (`ERR{0x25,0x04}` otherwise);
+on firmware 1.17.0+ it is also refused with `ERR{0x25,0x06}` while the gripper slcan
+serial port owns the shared bus — close the gripper serial port first.
 
 ### 5.14 Read-only properties
 

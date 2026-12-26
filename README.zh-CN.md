@@ -25,20 +25,27 @@ FK/IK/Jacobian，并在安全预检后下发同步关节 PTP。
 | --- | --- |
 | Python | 3.9 及以上 |
 | 默认依赖 | `pyserial >= 3.4`（`robotics` 为可选重依赖） |
-| 固件 | `Litearm1.5.0` 及以上 |
+| 固件 | `Litearm1.5.0` 及以上（`1.17.0` 起为双 CDC 布局，见[兼容性](#兼容性)） |
 | 连接 | USB CDC 串口，VID:PID `1d50:606f` |
+| SDK / 自动发现 | `litearm-python >= 1.8.0`（在固件 `1.17.0`+ 上选择臂 CDC interface 1） |
 
-在仓库根目录执行：
+从 PyPI 安装：
+
+```bash
+pip install litearm-python
+python3 -c "import litearm; print(litearm.__version__)"    # 验证
+```
+
+或在仓库根目录以可编辑方式安装：
 
 ```bash
 pip install -e .
-python3 -c "import litearm; print(litearm.__version__)"    # 验证
 ```
 
 本地运动学与碰撞检测是可选的重依赖能力，按需安装：
 
 ```bash
-pip install -e ".[robotics]"
+pip install "litearm-python[robotics]"
 ```
 
 若当前终端 source 过 ROS，ROS 的 `PYTHONPATH` / `LD_LIBRARY_PATH` 可能把另一 Python
@@ -65,7 +72,7 @@ VR/伺服控制所需的 `lite-vr` 精确微分逆解也已独立提供，不会
 `Arm.ik()`：
 
 ```bash
-pip install -e ".[ik]"
+pip install "litearm-python[ik]"
 ```
 
 向 `litearm.exact_ik.exact_task_velocity(J, twist, lower, upper)` 传雅可比、任务速度和
@@ -94,6 +101,38 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", MODE="0666"
 
 这条规则**不属于任何软件包**，是装机时放进去的。`MODE="0666"` 意味着
 **这台机器上任何本地用户都能驱动机械臂** —— 这是刻意的选择，不是疏漏。
+
+## 兼容性
+
+### 固件 `1.17.0` 与主机包
+
+固件 `1.17.0` 在同一 `1d50:606f` VID:PID 下增加了第二个 USB CDC 功能：
+
+| 固件 | USB CDC 布局 | `litearm-python` 行为 |
+| --- | --- | --- |
+| `Litearm1.5.0` – `1.16.x` | 单个臂 CDC（interface 1/2，`...&MI_01`） | 行为不变（选 interface 1，或单候选未知时沿用旧兜底） |
+| `Litearm1.17.0`+ | 臂 CDC interface 1（`...&MI_01`）**和**夹爪/slcan CDC interface 3（`...&MI_03`） | `litearm-python >= 1.8.0` 只选 interface 1；无法唯一确定时返回 `None` |
+
+- **旧 SDK 配固件 `1.17.0+`**：`litearm-python <= 1.7.x` 会取枚举到的第一个 `1d50:606f`
+  端口，可能选到**夹爪 interface 3**。请升级到 `litearm-python >= 1.8.0`，或显式指定臂口
+  （`port=` / `--port`）。Windows 上未绑定驱动的 vendor interface（interface 0）可能显示为
+  未知设备，属正常现象。
+- **新 SDK 配旧固件**：`litearm-python 1.8.0` 支持 `Litearm1.5.0` 及以上；单 CDC 板按
+  interface 1（或单候选未知兜底）选中，行为与以前一致。
+- **其它自行枚举 `1d50:606f` 的主机包**需要同步更新，才能在固件 `1.17.0` 上安全选到臂口：
+  `litearm-cpp`、`litearm-studio`、`litearm-ros2`、`litearm-teleop-isomorphic`、
+  `pylitearm_stm32`，以及 `litearm-tool-stm32-slcan`（与 `litearm-python >= 1.8.0` 对齐）。
+  夹爪 slcan 通道需要 `litegrip-python[serial] >= 1.4.0`。对应包升级前，请让它继续搭配
+  `1.17.0` 以下固件，或显式指定臂口。
+
+### 1.8.0 发布说明
+
+- `find_cdc_port()` 选择臂 CDC **interface 1**（`bInterfaceNumber` 1 / `MI_01`），多候选
+  无法唯一确定时拒绝猜测；`usb_interface_number(port)` 作为公开 helper 导出
+  （见[端口发现](#端口发现)）。
+- `Arm.connect(port=...)` 记住显式传入的端口，`close()` / `reconnect()` 后继续复用；自动
+  发现的会话（`port=None`）重连时重新发现。
+- `litearm.arm.find_cdc_port` 仍可导入，保持向后兼容。
 
 ## 快速开始
 
@@ -142,6 +181,15 @@ with pa.Arm().connect() as arm:
 串口由 `port` 参数指定，不传则自动发现（VID:PID `1d50:606f`）。SDK **不读任何环境变量**。
 `port` 也可以是网络目标，见[走 TCP](#走-tcp)。
 
+自动发现**只选臂的 CDC 接口**：`bInterfaceNumber` 1（Windows 硬件 ID `...&MI_01`）。
+双入口固件会在同一 VID:PID 下暴露两个 CDC 串口 —— 臂口 interface 1、夹爪/slcan 口
+interface 3（`...&MI_03`）—— 系统里会出现两个 `ttyACM*` / `COM*` 节点，接口号可判定时只
+自动连接臂口，interface 3 的夹爪口**绝不会**被选中。自动发现**不猜**：候选多于一个且无法
+唯一定位到 interface 1 口（同机插了多块板，或接口号探测不到）时，`find_cdc_port()` 返回
+`None`、`connect()` 抛 `TransportError` —— 此时请显式传 `port`。唯一例外是**单个**候选且
+接口号未知时的旧兜底（兼容只有单 CDC 的旧固件）。只有单 CDC 的旧固件行为与以前完全一致。
+完整 API 契约见[端口发现](#端口发现)。
+
 下面各节的 `arm` 都指这个已连好的会话对象，片段只写该节要讲的那几步。
 
 ## API 参考
@@ -179,8 +227,8 @@ is_tcp_target("COM5")                      # False
 它**不是"另一个后端"**：帧格式、时序假设、错误分类全部与串口那套一致，只是载体从 USB CDC
 换成了 socket —— 所以 `Arm` 的每个方法行为都相同。有区别的只有这几条：
 
-- **自动发现不适用。** 它只枚举 USB CDC（`1d50:606f`），没插臂时 `Arm().connect()` 直接抛
-  `TransportError`。网络目标必须显式写出来。
+- **自动发现不适用。** 它只枚举臂的 USB CDC 接口（`1d50:606f`，interface 1），没插臂时
+  `Arm().connect()` 直接抛 `TransportError`。网络目标必须显式写出来。
 - 不用多装任何东西：只用标准库 `socket` / `select`，`pyserial` 仍是唯一依赖。
 - 目标不可达时在 `connect()` 里抛 `TransportError`（连接超时 2 s）；对端关掉 socket 也抛
   `TransportError` —— 不会让链路"看起来只是没数据"，等到别处的超时才归因错。
@@ -188,6 +236,44 @@ is_tcp_target("COM5")                      # False
   记账与保活推倒重来。
 
 `connect()` 选载体的顺序：注入的 `transport_factory` > 像 TCP 的目标 > `SerialTransport`。
+
+#### 端口发现
+
+```python
+import litearm as pa
+
+pa.find_cdc_port()                       # 臂 CDC 端口路径，或 None
+pa.usb_interface_number("/dev/ttyACM0")  # bInterfaceNumber（int），或 None
+pa.usb_interface_number(port_info)       # ListPortInfo 样对象：.device / .location / .hwid
+```
+
+`find_cdc_port() -> Optional[str]` 枚举 `serial.tools.list_ports.comports()`，只保留带有效
+`.device` 的 `1d50:606f` 候选，并且仅当恰好一个候选位于 USB interface 1 时返回其路径。以下
+情况返回 `None`：
+
+- 没找到板子（`no_board`）；
+- 只找到夹爪 interface 3；
+- 多个候选无法区分（多个 interface 1、多个接口未知、已知/未知混杂）；接口探测异常也按
+  ambiguous 处理；
+- pyserial 缺失，或 `comports()` 抛异常 / 返回不可用结果（`no_pyserial`）。
+
+旧行为兜底：**单个**候选且接口号探测不到时原样返回它（兼容只有单 CDC 的旧固件/受限平台）。
+候选多于一个时接口未知即视为歧义；自动发现从不在多块板之间猜测。
+
+`usb_interface_number(port, *, windows_map=None) -> Optional[int]` 是**通用** helper：不校验
+VID/PID，只关心本仓库板子时请先自行按 `1d50:606f` 过滤（`find_cdc_port()` 已这样做）。
+`port` 可以是设备字符串或 `ListPortInfo` 样对象（`.device`、`.location`、`.hwid`）。
+平台行为与优先级：
+
+| 平台 | 顺序 |
+| --- | --- |
+| Linux | 先 `realpath` 解析软链（`/dev/serial/by-id/...` 与 udev 别名可用），再读 `/sys/class/tty/<tty>/device/bInterfaceNumber`（十六进制）。路径不可读/非法 → `None` |
+| Windows | 注册表 `HKLM\SYSTEM\CurrentControlSet\Enum\USB\VID_1d50&PID_606f&MI_xx\*\Device Parameters\PortName` → 按 `COMx` 匹配（大小写不敏感，`COM5` / `\\.\COM5` 均可）；同一 COM 被陈旧/幽灵实例映射到冲突接口号时从映射中丢弃；再解析 pyserial `.location` 的 `:x.<N>`（十进制，0–255）；最后用 `.hwid` 里带分隔符的 `MI_xx`（十六进制）兜底 |
+| 其它 | `None` |
+
+`windows_map` 是可选的 `{COM: interface}` 映射，用于在多个候选间复用一次注册表读取；
+`find_cdc_port()` 每次调用只读一次 Windows 注册表。属性访问异常等的坏端口对象会被跳过或
+视为探测不到，不会把异常抛出。
 
 ### 关节运动
 
@@ -397,6 +483,10 @@ arm.enable()
 而 `disable()` 的那一刻臂不再被位置环托住 —— **侧装或带负载时先托住臂，或先走到低位**，
 否则它会因自重落下。
 
+固件 1.17.0+ 在夹爪 slcan 串口占用共享 FDCAN1 总线时还会回 `ERR{0x25,0x06}`：
+单 bank Flash 擦写会让 CPU/所有 ISR 停顿约 1.86 s，夹爪会触发 100 ms 通信丢失故障，
+固件因此拒绝保存。先关闭夹爪串口（`C\r` / 断开夹爪页）再调用 `save_params()`。
+
 ### 只读属性
 
 ```python
@@ -431,7 +521,7 @@ litearm-python --port tcp://127.0.0.1:5601 status
 
 ### 读值要走 `.value`
 
-11 个"读一帧"接口返回的是信封 `Msg(value, hz, timestamp)` —— `.value` 才是数据本身，
+12 个"读一帧"接口返回的是信封 `Msg(value, hz, timestamp)` —— `.value` 才是数据本身，
 `hz` / `timestamp` 是这类帧的到达频率与最近到达时刻。两者**同时为 0** 表示这类帧从没到过。
 
 ```python
@@ -530,6 +620,8 @@ p.start()
 - `10_local_kinematics.py` — SDK 本地 FK/IK/Jacobian 与安全位姿 PTP
 - `06_cartesian.py` — 笛卡尔直线 / 圆弧 / 多路点
 - `07_vel_jitter_trace.py` — 300 Hz 逐拍采集
+- `08_tcp_offset.py` — 多点法量工具 TCP 偏移
+- `09_payload_identify.py` — 末端负载质量/质心辨识
 
 样例**默认只读**，会运动的必须加 `--go`。会动的样例结束时保持使能持位（不失能）。
 都在仓库根目录执行：

@@ -53,13 +53,33 @@ from litearm.log import ArmLog
 from litearm.kinematics import Kinematics
 from litearm.model import ModelParams
 from litearm.params import JointParams
-from litearm.transport import SerialTransport, find_cdc_port, is_tcp_target
+from litearm.transport import (
+    SerialTransport,
+    _find_cdc_port_with_reason,
+    find_cdc_port,
+    is_tcp_target,
+)
 
 __all__ = ["Arm", "Msg", "main", "MIN_FW", "FIRMWARE_PREFIX"]
 
 #: 后端要求的最低固件 (B1+B4 + move_j 受控静止保持语义 + 6+21N 状态帧/joint_fault/enabled 位)
 MIN_FW = (1, 5, 0)
 FIRMWARE_PREFIX = "Litearm"
+
+
+def _cdc_discovery_error(reason: str) -> str:
+    """`Arm.connect()` 自动发现失败时的错误文案 (按原因区分, 不把歧义说成"没找到")。"""
+    if reason == "no_board":
+        return ("未找到 STM32 CDC 设备 (VID:PID 1d50:606f) —— 请检查是否已插好板子、"
+                "驱动是否正常；或显式传 port= 指定串口 (命令行用 --port)")
+    if reason == "ambiguous":
+        return ("找到 STM32 CDC (VID:PID 1d50:606f) 端口, 但无法唯一定位臂口 (interface 1) —— "
+                "可能同机插了多块板，或只识别到夹爪口 (interface 3)/接口号无法确定 "
+                "(没有 interface 1 口也会如此)；"
+                "请显式传 port= 指定臂口串口 (命令行用 --port)")
+    return ("无法枚举串口 (pyserial 缺失或枚举失败)，无法自动发现 STM32 CDC 臂口 "
+            "(VID:PID 1d50:606f, interface 1)；请显式传 port= 指定串口 (命令行用 --port)")
+
 
 #: 零重力保活周期。固件 `watchdog_timeout_s = 0.10s`, 且 0x06 自带 watchdog_kick
 #: (「重发即保活」)—— 取 0.04s 留 2.5 倍余量。
@@ -762,12 +782,14 @@ class Arm:
                  min_firmware: tuple = MIN_FW, q_tol: float = 0.03,
                  dq_tol: float = 0.10, arrive_frames: int = 3,
                  move_timeout: float = 15.0):
+        #: 构造函数入参或最近一次显式传入 `connect(port)` 的目标; `None` = 自动发现,
+        #: 关掉后重连时重新发现 (端口号可能已漂移).
         self._port = port
         #: 传输工厂（缺省 `SerialTransport`）。给它是为了接假传输做离线运行
         #: (`litearm.testing.FakeTransport`) —— 不需要真硬件就能起一个完整会话。
         #: ⚠ **注入点排在 `connect()` 的 `find_cdc_port()` 空值检查之后**（见那里），
         #: 所以调用方**必须同时给一个占位 port**（如 `"fake"`）：否则无硬件时会在走到
-        #: 本工厂**之前**就抛 `TransportError("未找到 STM32 CDC")`。
+        #: 本工厂**之前**就抛 `TransportError` (自动发现失败/歧义)。
         #: ⚠ 带前导下划线是**刻意**的 —— 它只给离线假传输用, 不属于公开 API
         #: (`dir(arm)` 的公开成员检查看不见它)。不要为了图方便把它改成公开参数。
         self._transport_factory = transport_factory
@@ -923,6 +945,8 @@ class Arm:
         ⚠ 幂等**不是**"永远不做事": 显式给了**另一个端口**时**真的改靶**。否则
         `connect("/dev/ttyACM2")` 会被静默吞掉 —— 用户以为连的是 ACM2, 实际还在
         ACM1, 而本模块一贯不接受"静默无效"。想**强制**重建同一个目标用 `reconnect()`。
+        显式传入的 `port` 会被记住, 之后的 `reconnect()` / `close()`+`connect()` 复用
+        同一目标而不重新自动发现; 自动发现的会话 (`port=None`) 每次重连重新发现。
         """
         # ⚠ 终态**不因 connect() 复活** (唯一的出路是新建一个 `Arm`) —— 见
         # `_reject_if_in_dfu` 与 `ArmIsInDfuError`。放在**最前**: 终态下连收尾动作都不做
@@ -931,8 +955,9 @@ class Arm:
         # ⚠ fork 守卫也放在**最前**: 否则下面那句"幂等早退"会在子进程里**成功返回 self**
         # —— 用户以为连上了, 拿到的是一个没有读线程的会话, 后果见 `ForkedSessionError`。
         self._reject_if_wrong_process()
-        # 幂等早退。比较的是**当前链路的 port** (不是 `self._port`): 后者只是构造函数的
-        # 入参, 省略端口时它是 `None` 而实际连上的端口是 `find_cdc_port()` 找到的那个。
+        # 幂等早退。比较的是**当前链路的 port** (不是 `self._port`): `_port` 是构造/显式
+        # 传入的目标; 自动发现会话的 `_port` 是 `None`, 而实际连上的端口是 `find_cdc_port()`
+        # 找到的那个。
         # ⚠ `getattr` 兜底**射程比它读起来窄**: 第一个析取项 `port is None` 先命中, 所以
         # **无参 `connect()` 在 `_tr is not None` 时恒早退** (连关都不关) —— 对**没有
         # `.port`** 的传输 (自定义实现), "取不到 port 就当不同目标、宁可多重建一次"这条
@@ -949,9 +974,20 @@ class Arm:
         if self._tr is not None:
             # 只有"改靶"才走到这里 (同目标已在上面早退) —— 先收干净旧会话再开新的。
             self.close()
-        p = port or self._port or find_cdc_port()
+        if port:
+            # 显式目标记住: `reconnect()` / close+connect 复用同一目标, 不再跑
+            # USB 自动发现; 自动发现的会话保持 `_port=None`, 每次重连重新发现.
+            self._port = port
+        p = port or self._port
         if not p:
-            raise TransportError("未找到 STM32 CDC (VID:PID 1d50:606f), 请用 --port 指定")
+            # Public hook first (downstream tests/callers may monkeypatch
+            # `litearm.arm.find_cdc_port`); only classify the failure reason
+            # when it returns None.
+            p = find_cdc_port()
+            if not p:
+                p, reason = _find_cdc_port_with_reason()
+                if not p:
+                    raise TransportError(_cdc_discovery_error(reason))
         # 唯一的传输构造点（`reconnect()` = `close()` + 本函数，故也走这里）。
         # 注入了工厂就用工厂 —— 离线 (`testing.FakeTransport`) 与真机走同一条会话装配路径。
         if self._transport_factory is not None:
@@ -1107,7 +1143,9 @@ class Arm:
 
         留下的比清掉的多, 每一条都是判据:
 
-        * `_port` —— **不是**会话状态: 它是构造函数的入参, 也正是"重连到同一台"的依据;
+        * `_port` —— **不是**会话状态: 它是构造函数的入参或最近一次显式传入的
+          `connect(port)` 目标, 也正是"重连到同一台"的依据; 自动发现的会话它是 `None`
+          (重连时重新发现);
         * `_cart` (在途笛卡尔记账) —— 刻意**不**在这里清: 断连那一刻在途 token 的结局
           (标成未知结局还是留给 `wait()` 自己超时) 是 `wait()` 的决定, 见 `connect()`
           里那段 (connect 重建它是另一处独立的收尾);
@@ -1193,6 +1231,8 @@ class Arm:
         的别名 (已连时它直接早退)。这里**先关**再连 —— 关是幂等的, 未连接时是空操作。
         ⚠ 终态下仍会抛 `ArmIsInDfuError` (来自 `connect()` 顶部那句守卫), 终态**不因
         重连复活。
+        显式目标 (构造函数入参或最近一次显式 `connect(port)`) 会被复用, 不重新自动发现;
+        自动发现的会话则重新发现 (端口号可能已漂移)。
         """
         self.close()
         return self.connect(port)
@@ -2681,8 +2721,8 @@ class Arm:
         for k, v in enumerate(g):
             self.set_ff_scalar(6, k, float(v))
 
-    def save_params(self) -> None:
-        """持久化当前运行时参数到 Flash (固件异步, ~0.5-1s)。
+    def save_params(self, timeout: float = 6.0) -> None:
+        """持久化当前运行时参数到 Flash (实测 ~1.86 s，最坏约 4 s)。
 
         ⚠⚠ **不可逆的 Flash 写。** 它把当前 RAM 参数整组写进 flash, 并**覆盖**该臂此前
         保存的记录 —— 包括逐台辨识的动力学模型 (整扇区擦除, 旧记录不可恢复)。没有 undo:
@@ -2694,13 +2734,19 @@ class Arm:
         本方法**不代劳 `disable()`** —— 失能瞬间位置环不再托住臂, 有负载/侧装时臂会因
         自重下垂; 请先托住臂或走到低位再调用。
 
-        ⚠ 固件在擦写期间 CPU 会阻塞约 1s (看门狗为此放宽到 ~8s)。这 ~0.5-1s 内**不要
-        掉电/拔线/进 DFU**, 否则可能留下半写的参数区。调用返回只表示固件已受理; 真要确认
-        写进去了, 重新上电后回读参数, 不要只看 ACK。
+        ⚠ **任一双入口占用总线时会被拒绝** (`ERR{0x25,0x06}`): 固件 1.17.0+
+        在 SLCAN（夹爪串口）或 gs_usb（`can0`）owner 下拒绝 0x25（单 bank Flash 擦写会
+        让 CPU/所有 ISR 停顿约 1.86 s，夹爪/末端设备会触发通信丢失故障）。先关闭夹爪
+        串口（`C\\r` / 断开夹爪页）或执行 `ip link set can0 down` 再保存。
+
+        ⚠ 固件在擦写期间 CPU 会阻塞约 1.86 s（数据手册最坏约 4 s；看门狗为此放宽到
+        ~8 s）。这段时间内**不要掉电/拔线/进 DFU**, 否则可能留下半写的参数区。默认
+        `timeout=6.0` 对齐固件 6 s 保存窗口；ACK 在擦写+读回 CRC 校验完成后才返回，
+        失败回 `ERR{0x25,0x03}`。真要核对值，仍建议重新上电后回读参数。
         """
         # ⚠ 0x25 是整扇区擦写: 不可逆, 且固件要求失能。不要为了"省事"在本方法里
         # 自动 disable() —— 那会替调用方做一次可能让臂下垂的安全决策。
-        self._cmd(P.CMD_PARAM_SAVE, b"", "save_params", timeout=2.5)
+        self._cmd(P.CMD_PARAM_SAVE, b"", "save_params", timeout=timeout)
 
     # ---------- DFU (SDK 里唯一的终端态操作) ----------
     def _wait_until_link_lost(self, timeout: float) -> bool:

@@ -43,11 +43,19 @@ only then suspect the cabling.
 | Cause | How to confirm |
 | --- | --- |
 | No device found — not plugged in, no driver, not `1d50:606f` | Check `lsusb`; call `litearm.find_cdc_port()` on its own and see what it returns |
+| `find_cdc_port()` returned `None` — no `1d50:606f` board; only the gripper interface-3 port; several boards / ambiguous candidates; or pyserial missing / enumeration failed | A single dual-entry board is fine: arm port interface 1 (`...&MI_01`), gripper/slcan port interface 3 (`...&MI_03`). Run `litearm.find_cdc_port()` on its own: compare the failure reason (`Arm.connect()` distinguishes `no_board` / `ambiguous` / enumeration failure). With several candidates, an undetectable interface is ambiguous (returns `None`); a **single** candidate whose interface cannot be determined keeps the legacy fallback and is returned. Check `lsusb`, the driver, and that `pyserial` is installed if nothing is listed at all |
 | Port already held — another process or session is still open | On Linux, `fuser /dev/ttyACM0`; on Windows, port exclusivity is enforced by the OS, so if you cannot grab it you cannot open it |
 | Firmware too old (below 1.5.0) or non-conforming name | Read the `FirmwareMismatchError` message — it quotes the version string it actually saw |
 
 **What to do**: for `FirmwareMismatchError`, flash `Litearm1.5.0` or later. For a busy
-port, shut down whatever is holding it.
+port, shut down whatever is holding it. On dual-entry firmware two `ttyACM*` (`COM*`) nodes
+appear under the same VID:PID; auto-discovery connects only the arm interface (1 / `MI_01`)
+when interfaces can be determined — the gripper interface (3 / `MI_03`) is never selected.
+The only exception is the legacy fallback above (single candidate, interface undeterminable),
+kept for old single-CDC firmware. `find_cdc_port()` returns `None` when no board is present,
+only an interface-3 port is found, several boards / candidates are ambiguous, or pyserial is
+missing / enumeration fails. If discovery returns `None`, pass the arm port explicitly
+(`port=...`). Single-CDC firmware behaves as before.
 
 Device **re-enumeration** (unplug/replug, after `enter_dfu()`, a real power cycle) makes
 `/dev/ttyACM*` **change number**. A script pinned to `LITEARM_PORT` now points at a port
@@ -112,7 +120,7 @@ the IK branch.
 | Origin | Meaning |
 | --- | --- |
 | The `err` field in the `0x4E` reply (`CartPlan.err`) | The **planning result itself**: unreachable / collinear / over capacity / out of range |
-| The second byte of `RSP_ERR` | The **gate reason code**: not enabled `0x03` / hand-guiding `0x04` / `drop_hold` `0x06` |
+| The second byte of `RSP_ERR` | The **gate reason code**: not enabled `0x03` / hand-guiding `0x04` / `drop_hold` `0x06`; on command `0x25` `0x06` means a CAN entry (gripper SLCAN or `can0`) owns the bus, not drop_hold |
 
 **Both take values 1–6 and the meanings are unrelated.** When you get a "3", first ask which
 route it came from.
@@ -285,10 +293,11 @@ is also **global and persistent** (it stays in effect until a reset-semantics ca
 same thing as the per-trajectory factor in `movej(speed=0..1)`. The argument must be an **`int`
 in 0..100**; `bool` and out-of-range values are rejected locally.
 
-**`set_joint_limits()` is not idempotent.**
-The firmware **only allows narrowing**, so writing the **current** values back is judged a
-"widening request" and rejected (`ERR[23,2]`). ⇒ Do not use it for a read-modify-write
-round-trip check.
+**`set_joint_limits()` history.**
+Firmware **1.14.3+ allows widening** as well (values are clamped to each joint's ±PMAX; widened
+limits are **RAM-only** and reload from flash at boot). Firmware **< 1.14.3 only allowed
+narrowing**, so writing the current values back could be judged a widening request and rejected
+(`ERR[23,2]`). On 1.14.3+ writing the current values back is ACKed and kept unchanged.
 
 ---
 
@@ -301,7 +310,7 @@ Do not assume any of the following has been verified:
 - `reset_factory()` (it wipes tuned parameters);
 - The **success** path of `move_c()` — no reliably successful arc was constructed;
 - `move_js` / `send_mit` / `send_mit_all` — never run on hardware;
-- The **effective narrowing** of `set_joint_limits()` (only "writing the old value back is rejected" was verified);
+- `set_joint_limits()` widening/clamping on every 1.14.3+ firmware variant;
 - Whether **`capture()` always records 0 ticks with the arm disabled** — field notes only, no test in the code;
 - **Windows** — not yet verified.
 

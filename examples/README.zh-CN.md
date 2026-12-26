@@ -10,7 +10,8 @@ litearm-python SDK 的可运行样例，一个脚本一项功能。每个都能�
 2. 机械臂已连接，固件 `Litearm1.5.0` 及以上；
 3. 串口可被独占——关掉其它占着 `/dev/ttyACM*` 的进程。
 
-端口优先级：`--port` > 环境变量 `LITEARM_PORT` > 自动发现（`1d50:606f`）。
+端口优先级：`--port` > 环境变量 `LITEARM_PORT` > 自动发现（`1d50:606f`，只选臂 CDC interface 1；
+多块板或端口无法区分时请显式 `--port`）。
 `--port` 与 `LITEARM_PORT` 也可以填网络目标 —— 见[对着 TCP 仿真固件跑](#对着-tcp-仿真固件跑)。
 
 ## 运行
@@ -71,6 +72,7 @@ LITEARM_PORT=tcp://127.0.0.1:5601 ./run_example.sh 06_cartesian.py --go
 | [07_vel_jitter_trace.py](07_vel_jitter_trace.py) | 慢速 `movej` 的逐拍采集（300 Hz 固件日志 + 100 Hz 实测流） | 是 |
 | [08_tcp_offset.py](08_tcp_offset.py) | 多点法最小二乘量工具 TCP 偏移（纯 `math`），量完交给 `set_tcp_offset` | 否（不发运动；`--go` 开始采点） |
 | [09_payload_identify.py](09_payload_identify.py) | 对着空载基线辨识末端负载的质量与质心，然后 `set_payload` | 是（且需要一份基线 JSON） |
+| [10_local_kinematics.py](10_local_kinematics.py) | SDK 本地 FK/IK/Jacobian 与带安全闸的位姿 PTP | 否（不带 `--go` 只预览） |
 
 每个脚本的 docstring 都写明了运行方式与安全注意事项。
 
