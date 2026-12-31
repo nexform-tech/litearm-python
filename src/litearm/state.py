@@ -64,6 +64,9 @@ class HealthSnapshot:
     flash_total_bytes: int = 0
     ram_static_used_bytes: int = 0xFFFFFFFF
     ram_total_bytes: int = 0
+    ik_last_cyc: int = 0
+    ik_max_cyc: int = 0
+    ik_avg_cyc: int = 0
 
 
 @dataclass

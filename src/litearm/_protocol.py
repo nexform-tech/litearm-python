@@ -225,10 +225,13 @@ RSP_GRAVITY = 0x57           # [0x57, G(q)[7]] = 29B
 #: `[ver u8][reserved u8][uptime_ticks u32][loop_last/max/overrun/budget u32×4]`
 #: `CAN rx_lost0/1, tx_fail, USB drops/crc, badlen/unexpected, ecr/psr, err[5]`
 #: `log samples/cap, flash used/total, ram used/total`，均小端。
+#: ver=2 (118B) 追加 `ik_last_cyc/ik_max_cyc/ik_avg_cyc` (CMD_GET_IK 求解耗时 DWT cycles);
+#: ver=1 (106B) 兼容解析且 IK 字段为 0。
 #: flash/ram 不可用（非 GCC 链接符号构建）时为 0xFFFFFFFF。
 RSP_HEALTH = 0x65
-HEALTH_LEN = 106
-HEALTH_VERSION = 1
+HEALTH_LEN = 118
+HEALTH_LEN_V1 = 106
+HEALTH_VERSION = 2
 HEALTH_UNAVAILABLE = 0xFFFFFFFF
 RSP_JOINT_MOTION = 0x58      # [2026-12-01] 0x0E 应答: [idx, speed/vel/acc/jerk f32×4] = 17B
 

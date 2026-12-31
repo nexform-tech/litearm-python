@@ -1415,15 +1415,19 @@ class Arm:
         self._write_query(P.CMD_GET_HEALTH, b"")
         _, p = a.expect(P.RSP_HEALTH, timeout, "get_health",
                         echo_cmd=P.CMD_GET_HEALTH)
-        if len(p) < P.HEALTH_LEN:
+        if not p:
+            raise TransportError("RSP_HEALTH 帧短 (0B)")
+        ver = int(p[0])
+        need = {1: P.HEALTH_LEN_V1, 2: P.HEALTH_LEN}.get(ver)
+        if need is None:
             raise TransportError(
-                f"RSP_HEALTH 帧短 ({len(p)}B, 期望 {P.HEALTH_LEN}B)")
-        if p[0] != P.HEALTH_VERSION:
+                f"RSP_HEALTH 版本不支持 ({ver}, 支持 1/2)")
+        if len(p) < need:
             raise TransportError(
-                f"RSP_HEALTH 版本不支持 ({p[0]}, 期望 {P.HEALTH_VERSION})")
+                f"RSP_HEALTH 帧短 ({len(p)}B, ver={ver} 期望 {need}B)")
         u = lambda off: struct.unpack_from("<I", p, off)[0]
         return ST.HealthSnapshot(
-            version=p[0],
+            version=ver,
             uptime_ticks=u(2),
             loop_last_cyc=u(6),
             loop_max_cyc=u(10),
@@ -1446,6 +1450,9 @@ class Arm:
             flash_total_bytes=u(94),
             ram_static_used_bytes=u(98),
             ram_total_bytes=u(102),
+            ik_last_cyc=u(106) if ver >= 2 else 0,
+            ik_max_cyc=u(110) if ver >= 2 else 0,
+            ik_avg_cyc=u(114) if ver >= 2 else 0,
         )
 
     def _read_status(self, timeout: float = 0.5) -> Optional[ST.RobotState]:
