@@ -1404,6 +1404,50 @@ class Arm:
             drop_hold_reason=p[5 + n],
         )
 
+    def get_health(self, timeout: float = 1.0) -> "ST.HealthSnapshot":
+        """只读 STM32 健康快照（固件 1.21.0 的 `CMD_GET_HEALTH 0x64`）。
+
+        一次请求回一帧 106B 固定结构；固件在 TIM3 上下文只读变量组包，无副作用，
+        透传/标零/使能态均可查询。旧固件回 `ERR{0x64,0x00}` ->
+        `UnsupportedByFirmwareError`，调用方降级为“固件不支持”。
+        """
+        a = self._require()
+        self._write_query(P.CMD_GET_HEALTH, b"")
+        _, p = a.expect(P.RSP_HEALTH, timeout, "get_health",
+                        echo_cmd=P.CMD_GET_HEALTH)
+        if len(p) < P.HEALTH_LEN:
+            raise TransportError(
+                f"RSP_HEALTH 帧短 ({len(p)}B, 期望 {P.HEALTH_LEN}B)")
+        if p[0] != P.HEALTH_VERSION:
+            raise TransportError(
+                f"RSP_HEALTH 版本不支持 ({p[0]}, 期望 {P.HEALTH_VERSION})")
+        u = lambda off: struct.unpack_from("<I", p, off)[0]
+        return ST.HealthSnapshot(
+            version=p[0],
+            uptime_ticks=u(2),
+            loop_last_cyc=u(6),
+            loop_max_cyc=u(10),
+            loop_overrun_cnt=u(14),
+            loop_budget_cyc=u(18),
+            can_rx_lost0=u(22),
+            can_rx_lost1=u(26),
+            can_tx_fail=u(30),
+            usb_reply_dropped=u(34),
+            usb_tx_dropped=u(38),
+            usb_crc_err=u(42),
+            can_rx_badlen=u(46),
+            can_rx_unexpected=u(50),
+            can_ecr=u(54),
+            can_psr=u(58),
+            can_err_events=[u(62 + 4 * i) for i in range(5)],
+            log_capture_samples=u(82),
+            log_capture_capacity=u(86),
+            flash_used_bytes=u(90),
+            flash_total_bytes=u(94),
+            ram_static_used_bytes=u(98),
+            ram_total_bytes=u(102),
+        )
+
     def _read_status(self, timeout: float = 0.5) -> Optional[ST.RobotState]:
         """等到一条**新的**状态帧（`status_seq` 前进），返回它解码出的 state。
 

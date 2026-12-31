@@ -130,6 +130,7 @@ CMD_LOG_READ = 0x2E          # u32 offset_byte LE -> RSP_LOG_DATA(0x4D)
 #   收发方向不同, 故靠方向区分, 不可用单张 ID 表查。
 CMD_KIN_BENCH = 0x49         # 运动学开销自测 (DWT cycles) -> RSP_KIN_BENCH(0x4A) 文本
 CMD_GET_FAULT = 0x51        # [1.12.3] 故障详情按需查询（空载荷）
+CMD_GET_HEALTH = 0x64       # [1.21.0] STM32 健康快照（空载荷）-> RSP_HEALTH(0x65) 106B
 CMD_GET_STATUS = 0x40
 CMD_GET_FIRMWARE = 0x41
 CMD_GET_IK = 0x42
@@ -220,6 +221,15 @@ RSP_MODEL_PARAM = 0x54       # [0x54, body_idx, f32[10]] = 42B
 RSP_MODEL_JM = 0x55          # [0x55, f32[7]] = 29B
 RSP_MODEL_STATUS = 0x56      # [0x56, override u8, staged_mask u16 LE, dirty u8] = 5B
 RSP_GRAVITY = 0x57           # [0x57, G(q)[7]] = 29B
+#: [HEALTH] `CMD_GET_HEALTH(0x64)` 应答 — 106B 固定布局（payload 首字节是 ver=1）:
+#: `[ver u8][reserved u8][uptime_ticks u32][loop_last/max/overrun/budget u32×4]`
+#: `CAN rx_lost0/1, tx_fail, USB drops/crc, badlen/unexpected, ecr/psr, err[5]`
+#: `log samples/cap, flash used/total, ram used/total`，均小端。
+#: flash/ram 不可用（非 GCC 链接符号构建）时为 0xFFFFFFFF。
+RSP_HEALTH = 0x65
+HEALTH_LEN = 106
+HEALTH_VERSION = 1
+HEALTH_UNAVAILABLE = 0xFFFFFFFF
 RSP_JOINT_MOTION = 0x58      # [2026-12-01] 0x0E 应答: [idx, speed/vel/acc/jerk f32×4] = 17B
 
 # ---- [2026-09-14] 动力学模型在线导入 (0x30/0x32/0x33/0x34/0x35/0x37/0x38/0x39) ----
@@ -323,6 +333,7 @@ RSP_OF_CMD = {
     0x43: 0x48,      # GET_TCP         -> RSP_TCP
     0x49: 0x4A,      # KIN_BENCH       -> RSP_KIN_BENCH
     0x51: 0x51,      # GET_FAULT       -> RSP_FAULT
+    0x64: 0x65,      # GET_HEALTH      -> RSP_HEALTH
 }
 
 
@@ -331,6 +342,7 @@ RSP_OF_CMD = {
 #: 集合与 ID, 并确认这里的入口在 `Arm` 上真的可解析到。少一条命令不会有人报红。
 COMMAND_COVERAGE = {
     0x51: "Arm.get_fault_detail",      # [1.12.3] 故障详情按需查询
+    0x64: "Arm.get_health",            # [1.21.0] STM32 健康快照
     0x0D: "Arm.params.set_joint_motion",   # [2026-12-01] RAM-only
     0x0E: "Arm.params.get_joint_motion",   # [2026-12-01] RAM-only
     0x0C: "Arm.motor_zero",               # 电机零点标定 (1.14.0)
