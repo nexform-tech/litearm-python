@@ -35,6 +35,41 @@ class FaultDetail:
 
 
 @dataclass
+class HealthSnapshot:
+    """`CMD_GET_HEALTH(0x64)` 应答 —— STM32 运行健康快照（1.21.0+）。
+
+    字段均为只读计数器/统计；`flash_used_bytes` / `ram_static_used_bytes`
+    在非 GCC 构建上为 `0xFFFFFFFF`（不可用哨兵）。
+    """
+    version: int = 0
+    uptime_ticks: int = 0
+    loop_last_cyc: int = 0
+    loop_max_cyc: int = 0
+    loop_overrun_cnt: int = 0
+    loop_budget_cyc: int = 0
+    can_rx_lost0: int = 0
+    can_rx_lost1: int = 0
+    can_tx_fail: int = 0
+    usb_reply_dropped: int = 0
+    usb_tx_dropped: int = 0
+    usb_crc_err: int = 0
+    can_rx_badlen: int = 0
+    can_rx_unexpected: int = 0
+    can_ecr: int = 0
+    can_psr: int = 0
+    can_err_events: List[int] = field(default_factory=list)
+    log_capture_samples: int = 0
+    log_capture_capacity: int = 0
+    flash_used_bytes: int = 0xFFFFFFFF
+    flash_total_bytes: int = 0
+    ram_static_used_bytes: int = 0xFFFFFFFF
+    ram_total_bytes: int = 0
+    ik_last_cyc: int = 0
+    ik_max_cyc: int = 0
+    ik_avg_cyc: int = 0
+
+
+@dataclass
 class RobotState:
     mode: int = 0
     mode_name: str = "INIT"
